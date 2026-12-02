@@ -165,6 +165,7 @@ def serve(host: str = "127.0.0.1", port: int = 8787,
 
     # 포트가 이미 쓰이면 다음 포트를 찾는다. "이미 켜져 있는데 안 열린다"가
     # 가장 흔한 혼란이라, 조용히 실패하지 않고 옮겨서 연다.
+    wanted = port
     for p in range(port, port + 12):
         with socket.socket() as s:
             if s.connect_ex((host, p)) != 0:
@@ -188,6 +189,11 @@ def serve(host: str = "127.0.0.1", port: int = 8787,
 
     import uvicorn
     from src.server.app import app
+    # 설정(fx.autostart_engines)이 켜져 있을 때만 엔진을 켠다. 포트를 옮겨서 떴다면
+    # 앱이 이미 하나 돌고 있다는 뜻이다 — 엔진이 둘이면 같은 신호로 두 번 주문한다.
+    if port == wanted:
+        from src.fx import autostart
+        autostart.begin()
     try:
         uvicorn.run(app, host=host, port=port, log_level="warning")
     except KeyboardInterrupt:
