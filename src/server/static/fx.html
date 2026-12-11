@@ -849,8 +849,8 @@ async function refreshHistory() {
       <td>${r}</td>
       <td>${esc(held)}</td>
       <td class="l">${t.regime ? esc(REGIME_KO[t.regime] ?? t.regime) : ""}</td>
-      <td class="l">${stratLabel(t.strategies, t.group) ||
-        (t.defense && t.defense.kind !== "base" ? defenseLabel(t.defense) : "")}</td>
+      <td class="l">${stratLabel(t.strategies, t.group)} ${
+        t.defense && t.defense.kind !== "base" ? defenseLabel(t.defense) : ""}</td>
       <td class="l"><span class="src ${t.ours ? "mine" : ""} ${
         t.source && t.source.startsWith("magic") ? "unknown" : ""}">${
         esc(t.source_label || (t.ours ? "엔진" : "수동"))}</span>${
@@ -933,6 +933,24 @@ function engineLoopRow(st) {
     <div class="enginerow"><span class="k">기준 봉</span><b>${bar} UTC</b></div>`;
 }
 
+// 지금 투표에 들어가는 전략 목록. 지난 바퀴에 발언권이 있던 종목 수를 옆에 붙인다 —
+// 목록에 있어도 발언권이 없으면 주문에 영향을 주지 않는다.
+function strategyList(st) {
+  const list = st.strategies || [];
+  if (!list.length) return "";
+  const signals = st.signals || [];
+  const voiced = name => signals.filter(s =>
+    (s.votes || []).some(v => v.strategy === name && v.has_voice)).length;
+  return `<div style="margin-top:9px;font-size:11.5px;line-height:1.7">
+    <div class="k" style="color:var(--faint)">적용 중인 전략 ${list.length}개
+      <span title="최근 학습 구간 성적이 플러스인 종목·국면에서만 표가 인정됩니다">· 발언권 = 지난 바퀴 기준</span></div>
+    ${list.map(s => { const n = voiced(s.strategy); return `<div style="display:flex;gap:6px">
+      <span>${esc(s.korean || s.strategy)}${s.youtube ? ' <span class="src">유튜브</span>' : ""}</span>
+      <span style="margin-left:auto;color:${n ? "var(--up)" : "var(--faint)"}">${
+        signals.length ? (n ? `발언권 ${n}종목` : "발언권 없음") : "계산 전"}</span></div>`; }).join("")}
+  </div>`;
+}
+
 function renderEngine(st) {
   if (!st) return;
   // **가드 값을 계좌 카드가 그대로 쓴다.** 화면이 따로 만든 숫자를 띄우면
@@ -984,6 +1002,7 @@ function renderEngine(st) {
         st.defense.final_stop ? "켜짐" : "꺼짐 — 손절 없이 진입"}</b></div>` : ""}
     <div class="enginerow"><span class="k">오늘 실현</span>
       <b>${(g.realised_today ?? 0).toFixed(2)}</b></div>
+    ${strategyList(st)}
     ${st.last_error ? `<div class="errbox">${esc(st.last_error)}</div>` : ""}
     <div class="btns">
       ${on ? `<button class="btn stop" onclick="engineCall('/api/fx/engine/stop')">정지</button>`
@@ -1034,6 +1053,7 @@ function renderShortEngine(st) {
     ${engineLoopRow(st)}
     <div class="enginerow"><span class="k">감시 종목</span><b>${st.scanned ?? 0}</b></div>
     <div class="enginerow"><span class="k">보유</span><b>${(st.held || []).length}</b></div>
+    ${strategyList(st)}
     ${st.last_error ? `<div class="errbox">${esc(st.last_error)}</div>` : ""}
     <div class="btns">
       ${on ? `<button class="btn stop" onclick="engineCall('/api/fx/engine/stop', 'short')">정지</button>`
@@ -1120,8 +1140,8 @@ function ytArchivedRow(s) {
         ontoggle="this.open ? ytOpen.add('a:${name}') : ytOpen.delete('a:${name}')">
       <summary>
         <b title="${name}">${name}</b>
-        ${v.net_r != null ? `<span class="ytst bad" title="과거 검증: 비용을 뺀 거래당 기대값">${
-          rText(v.net_r)}</span>`
+        ${ytJudged(v) != null ? `<span class="ytst bad" title="${ytSpan(v)}: 비용을 뺀 거래당 기대값">${
+          rText(ytJudged(v))}</span>`
           : `<span class="ytst warn" title="${s.validation
               ? "거래가 너무 적어 판정할 수 없었습니다" : "이 시간봉은 검증할 수 없습니다"}">${
               s.validation ? "판정 불가" : "검증 불가"}</span>`}
@@ -1145,7 +1165,7 @@ function ytRow(s) {
   const voice = s.enabled && !banned && s.group ? ytVoice(s.engine_name, s.group) : null;
   // 과거 검증에서 손실로 나온 전략은 켤 수 없다. 서버도 거부하고 엔진도 넣지 않는다.
   const [status, cls] =
-      s.blocked ? ((s.validation?.net_r ?? 0) < 0 ? ["차단 · 과거 검증 손실", "bad"]
+      s.blocked ? ((ytJudged(s.validation) ?? 0) < 0 ? [`차단 · ${ytSpan(s.validation)} 손실`, "bad"]
                    : s.validation ? ["차단 · 판정 불가", "warn"]
                    : [s.group ? "검증 후 켤 수 있음" : "적용 불가", "warn"])
     : !s.enabled ? [short ? "꺼짐 · 단기 군" : "꺼짐", ""]
@@ -1167,9 +1187,9 @@ function ytRow(s) {
                title="${s.blocked ? esc(s.block_reason || "켤 수 없습니다") : "투표에 넣기"}"
                onchange="ytToggle('${name}', this.checked)">
         <b title="${name}">${name}</b>
-        ${s.validation && s.validation.net_r != null ? `<span class="ytst ${
-          s.validation.net_r >= 0 ? "on" : "bad"}" title="과거 검증: 비용을 뺀 거래당 기대값 (${
-          esc(s.validation.verdict)})">${rText(s.validation.net_r)}</span>` : ""}
+        ${ytJudged(s.validation) != null ? `<span class="ytst ${
+          ytJudged(s.validation) >= 0 ? "on" : "bad"}" title="${ytSpan(s.validation)}: 비용을 뺀 거래당 기대값 (${
+          esc(s.validation.verdict)})">${rText(ytJudged(s.validation))}</span>` : ""}
         <span class="ytst ${cls}">${esc(status)}</span>
       </summary>
       <div class="ytbody">
@@ -1206,6 +1226,9 @@ function ytRow(s) {
    연도별 숫자를 같이 띄운다. 평균이 좋아도 한두 해가 끌고 간 것이면 다른 이야기다.
    그리고 이 검증은 진입 조건만 본다 — 청산은 영상이 아니라 이 앱의 방식이다. */
 const rText = v => `${v >= 0 ? "+" : ""}${Number(v).toFixed(3)}R`;
+// 통과 여부를 가르는 숫자. 최근 구간 기준으로 검증한 기록은 judged_r, 예전 기록은 net_r.
+const ytJudged = v => !v ? null : ("judged_r" in v ? v.judged_r : v.net_r);
+const ytSpan = v => v?.recent ? `최근 ${Math.round(v.recent.days / 365)}년 검증` : "과거 검증";
 
 function ytJobRunning() { return ytData?.validation_job?.state === "running"; }
 
@@ -1248,6 +1271,13 @@ function ytValidation(s) {
     ${v.timeframe_chosen ? `<div style="color:var(--faint)">영상이 시간봉을 말하지 않아
       판정이 나오는 봉을 찾았습니다: ${tried}. 처음 판정이 난
       <b>${esc(v.timeframe_chosen)}봉</b>을 이 전략의 시간봉으로 정했습니다.</div>` : ""}
+    ${v.recent ? `<div><b>통과 기준 · 최근 ${Math.round(v.recent.days / 365)}년</b>
+      (${esc(v.recent.from)} 이후) — ${v.recent.net_r == null
+        ? `거래 ${v.recent.trades}건, 판정하기에 너무 적습니다`
+        : `<b class="${cls(v.recent.net_r)}">${rText(v.recent.net_r)}</b> 비용 후 ·
+           거래 ${v.recent.trades.toLocaleString()}건 ·
+           승률 ${(v.recent.win_rate * 100).toFixed(1)}%`}</div>
+      <div class="ytk" style="margin-top:4px">전체 기간 (참고)</div>` : ""}
     <div><b class="${cls(v.net_r)}">${rText(v.net_r)}</b> 비용 후 ·
       <span class="${cls(v.gross_r)}">${rText(v.gross_r)}</span> 비용 전 ·
       <b>${esc(v.verdict)}</b>${v.t != null ? ` (t ${v.t.toFixed(1)})` : ""}</div>
@@ -1258,7 +1288,7 @@ function ytValidation(s) {
       y.r >= 0 ? "+" : ""}${y.r.toFixed(2)}</span>`).join(" ")}</div>
     <div style="color:var(--faint);font-size:10.5px">진입 조건만 검증합니다. 청산은
       이 앱의 방식(손절 ${v.stop_mult}×ATR, 손익비 ${v.reward_ratio})입니다.</div>
-    ${s.blocked && v.net_r < 0 ? `<div class="warnbox" style="margin-top:6px">비용 후 손실이라
+    ${s.blocked && ytJudged(v) < 0 ? `<div class="warnbox" style="margin-top:6px">${ytSpan(v)}에서 비용 후 손실이라
       <b>투표에서 뺐고 켤 수 없습니다.</b> 영상을 다시 분석해 규칙이 바뀌면 검증
       결과가 지워지고 다시 켤 수 있습니다.</div>` : ""}${failed}`;
 }
@@ -1294,7 +1324,10 @@ function renderYoutube(d) {
   const moved = job.state === "done" && job.archived
     ? `<div class="ytnote"><b>${esc(job.name)}</b> — ${job.net_r != null
         ? `검증 결과 손실(${rText(job.net_r)})이라`
-        : `거래가 너무 적어(${job.trades ?? 0}건) 판정할 수 없어`} 보관함으로 옮겼습니다.</div>` : "";
+        : `거래가 너무 적어(${job.trades ?? 0}건) 판정할 수 없어`} 보관함으로 옮겼습니다.</div>`
+    : job.state === "done" && job.enabled
+    ? `<div class="ytnote"><b>${esc(job.name)}</b> — 검증을 통과해(${rText(job.net_r)})
+        자동으로 켰습니다.</div>` : "";
   // 보관함은 목록 위의 버튼으로 연다. 목록 맨 아래의 흐린 한 줄은 찾기 어려웠다.
   const shelfOpen = ytOpen.has("__archive");
   $("#ytshelf").innerHTML = kept.length ? `

@@ -86,10 +86,23 @@ def _history(fetch: Fetch, symbol: str, interval: str) -> pd.DataFrame:
     raise ValidationError(f"{symbol} {interval} 봉을 받지 못했습니다: {error}")
 
 
-def summarise(trades: pd.DataFrame) -> dict[str, Any]:
+def _recent(net: pd.DataFrame, since: pd.Timestamp, days: int) -> dict[str, Any]:
+    """since 이후에 끝난 거래만의 성적. 거래가 너무 적으면 net_r 는 None 이다."""
+    part = net[pd.to_datetime(net["exit_time"], utc=True) >= since]
+    enough = len(part) >= MIN_TRADES
+    return {"days": int(days), "from": f"{since:%Y-%m-%d}", "trades": int(len(part)),
+            "net_r": round(float(part["r"].mean()), 4) if enough else None,
+            "win_rate": round(float((part["r"] > 0).mean()), 4) if enough else None}
+
+
+def summarise(trades: pd.DataFrame, *, recent_days: int = 0,
+              until: pd.Timestamp | None = None) -> dict[str, Any]:
     """
     거래 목록(symbol, mode, r, exit_time)을 판정으로 줄인다.
     mode 는 net(비용 차감) 또는 gross(비용 제외)다.
+
+    recent_days 를 주면 until(마지막 봉) 에서 그만큼 거슬러 올라간 구간의 성적을
+    `recent` 에 따로 담고, 통과 여부(`judged_r`)를 그 구간으로 정한다.
     """
     from ..validation.stats import clustered_mean_test, time_clusters
 
@@ -99,11 +112,14 @@ def summarise(trades: pd.DataFrame) -> dict[str, Any]:
 
     net = trades[trades["mode"] == "net"]
     gross = trades[trades["mode"] == "gross"]
+    recent = None
+    if recent_days and until is not None:
+        recent = _recent(net, pd.Timestamp(until) - pd.Timedelta(days=recent_days), recent_days)
     if len(net) < MIN_TRADES:
         return {"trades": int(len(net)), "verdict": "거래부족",
                 "net_r": None, "gross_r": None, "win_rate": None, "t": None,
                 "p": None, "gross_t": None, "clusters": 0, "per_year": None,
-                "positive_pairs": 0, "by_year": []}
+                "positive_pairs": 0, "by_year": [], "recent": recent, "judged_r": None}
 
     r, result = test(net)
     gross_r, gross_result = test(gross)
@@ -128,6 +144,8 @@ def summarise(trades: pd.DataFrame) -> dict[str, Any]:
         "positive_pairs": int((net.groupby("symbol")["r"].mean() > 0).sum()),
         "by_year": [{"year": int(year), "r": round(float(row["mean"]), 4),
                      "trades": int(row["count"])} for year, row in yearly.iterrows()],
+        "recent": recent,
+        "judged_r": recent["net_r"] if recent is not None else number(r.mean()),
     }
 
 
@@ -200,7 +218,8 @@ def run(spec: dict, cfg: Config | None = None, *,
         raise ValidationError("어느 통화쌍의 봉도 받지 못했습니다 — MT5 연결을 확인하세요")
     trades = pd.DataFrame(rows, columns=["symbol", "mode", "r", "exit_time"]).dropna(subset=["r"])
     return {
-        **summarise(trades),
+        **summarise(trades, recent_days=int(cfg.get("youtube.pass_recent_days", 0) or 0),
+                    until=last),
         "interval": interval,
         "pairs": done,
         "pairs_failed": failed,
@@ -395,12 +414,16 @@ def main(argv: list[str] | None = None) -> int:
             raise ValidationError("검증하는 동안 전략이 바뀌어 결과를 버렸습니다")
         # **통과하지 못했으면 보관함으로 옮긴다.** 손실이든, 거래가 너무 적어 판정이
         # 안 났든 켤 수 없기는 마찬가지다. 목록에는 켤 수 있는 후보만 남긴다.
-        net = result.get("net_r")
-        passed = isinstance(net, (int, float)) and not isinstance(net, bool) and net >= 0
+        net = store.judged_r(result)
+        passed = net is not None and net >= 0
         if not passed:
             store.archive(name, cfg)
+        elif cfg.get("youtube.auto_enable_passed", False):
+            # 통과했으면 바로 켠다. 켜도 발언권은 엔진이 최근 성적으로 따로 정한다.
+            store.set_enabled(name, True, cfg)
         write_status(cfg, name=name, state="done", done=result["pairs"],
                      total=result["pairs"], symbol="", archived=not passed,
+                     enabled=passed and bool(cfg.get("youtube.auto_enable_passed", False)),
                      net_r=net, trades=result.get("trades"))
         return 0
     except Exception as exc:

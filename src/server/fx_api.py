@@ -109,7 +109,7 @@ def fx_status() -> dict[str, Any]:
             pos["display"] = p.display
         comment = str(pos.get("comment") or "").strip()
         order = idx.get(str(pos.get("ticket") or "")) or idx.get(comment)
-        pos.update(_entry_info(order, comment))
+        pos.update(_entry_info(order, comment, idx))
     return st
 
 
@@ -359,17 +359,24 @@ def _journal_index() -> dict[str, dict]:
     return idx
 
 
-def _entry_info(order: dict | None, comment: str = "") -> dict[str, Any]:
+def _entry_info(order: dict | None, comment: str = "",
+                idx: dict[str, dict] | None = None) -> dict[str, Any]:
     """
     이 포지션이 **어떤 전략으로, 어느 군에서** 열렸는가.
 
     전략 목록은 진입할 때 장부에 남긴 것이다(engine.entry_votes). 우리 장부에 없는
     거래 — 남의 앱·사람 손, 또는 이 기록을 남기기 전에 연 것 — 는 모른다.
     모르는 것을 비워 둔다. 지금의 가중치로 추측해 채우면 그때의 이유가 아니다.
+
+    마팅게일 추가·양방 대응 주문은 전략이 낸 것이 아니라 묶음의 첫 진입을 따라간
+    것이다. 그래서 장부(idx)에서 **첫 진입의 전략**을 찾아 붙인다 — 그 거래가 어느
+    전략 때문에 생겼는지는 첫 진입이 말해 준다.
     """
     from ..fx import defense
 
     votes = (order or {}).get("strategies") or []
+    if not votes and order and idx:
+        votes = (idx.get(str(order.get("basket") or "")) or {}).get("strategies") or []
     role = defense.role({"comment": comment})
     return {
         # 역행 대응에서의 역할 (src/fx/defense.py): base 첫 진입, add 마팅게일 추가,
@@ -437,7 +444,7 @@ def _enriched(days: int) -> tuple[list[dict], dict]:
         t["score"] = order.get("score") if order else None
         t["regime"] = order.get("regime") if order else None
         t["stop_loss"] = order.get("stop_loss") if order else None
-        t.update(_entry_info(order, t["comment"]))
+        t.update(_entry_info(order, t["comment"], idx))
         # parse 는 브로커 심볼을 통화쌍으로 읽고, FX 가 아니면 None 을 준다.
         # 계좌에는 사람이 손으로 연 금·지수 거래가 섞여 있으므로 그 경우
         # 브로커 이름을 그대로 보여 주고 차트 링크는 달지 않는다.

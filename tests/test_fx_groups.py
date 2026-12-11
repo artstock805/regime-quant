@@ -456,3 +456,20 @@ def test_open_positions_show_the_strategies_that_opened_them(client, desk, monke
     assert by_group["main"]["strategy_names"] == "donchian 한글"
     assert by_group["short"]["strategy_names"] == "yt_quarter 한글"
     assert shown[999]["strategies"] == [] and shown[999]["group"] is None
+
+
+def test_an_added_position_shows_the_strategy_of_the_first_entry():
+    """마팅게일 추가·양방 대응은 전략이 낸 주문이 아니다 — 묶음의 첫 진입 전략을 보여 준다."""
+    from src.server.fx_api import _entry_info
+    votes = [{"strategy": "vwap_reversion", "korean": "VWAP 회귀", "contribution": 0.4}]
+    base = {"ticket": 1, "tag": "rqEURUSD2506011200p500m0", "strategies": votes}
+    add = {"ticket": 2, "tag": "rqEURUSD2506011200p500m1", "strategies": [],
+           "basket": "rqEURUSD2506011200p500m0"}
+    idx = {"1": base, base["tag"]: base, "2": add, add["tag"]: add}
+
+    info = _entry_info(add, add["tag"], idx)
+
+    assert info["strategies"] == votes and info["strategy_names"] == "VWAP 회귀"
+    assert info["defense"] == {"kind": "add", "level": 1}
+    assert _entry_info(add, add["tag"])["strategies"] == [], "장부가 없으면 모른다고 둔다"
+    assert _entry_info({**add, "basket": "gone"}, add["tag"], idx)["strategies"] == []

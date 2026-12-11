@@ -494,3 +494,12 @@ def test_no_new_entry_on_a_pair_that_is_off_the_watchlist(trader, monkeypatch):
                          bar_time="2025-06-01T13:00:00+00:00"), monkeypatch)
     assert len(trader.closed_calls) == 1 and len(trader.sent) == 1, \
         "반대 신호로 닫기만 하고 숏을 새로 열지 않는다"
+
+
+def test_the_status_lists_the_strategies_that_vote(trader):
+    """화면이 지금 어떤 전략이 투표하는지 보여 줄 수 있어야 한다."""
+    listed = trader.status()["strategies"]
+
+    assert [s["strategy"] for s in listed] == [s.name for s in trader.strategies()]
+    assert all(s["korean"] for s in listed if not s["youtube"]), "내장 전략은 한글 이름이 있다"
+    assert all(s["youtube"] == s["strategy"].startswith("yt_") for s in listed)

@@ -161,6 +161,18 @@ def blocked_by_validation(record: dict, cfg: Config | None = None) -> bool:
     return block_reason(record, cfg) is not None
 
 
+def judged_r(result: dict | None) -> float | None:
+    """
+    통과 여부를 가르는 숫자 — 0 이상이면 통과, 음수면 탈락, None 이면 판정 불가.
+
+    `youtube.pass_recent_days` 로 검증한 기록은 **최근 구간**의 비용 후 기대값
+    (judged_r)을 본다. 그 전에 만든 기록에는 이 값이 없어 전체 기간(net_r)을 본다.
+    """
+    result = result or {}
+    value = result["judged_r"] if "judged_r" in result else result.get("net_r")
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
 def block_reason(record: dict, cfg: Config | None = None) -> str | None:
     """
     이 전략을 켤 수 없는 이유. 켤 수 있으면 None.
@@ -177,14 +189,17 @@ def block_reason(record: dict, cfg: Config | None = None) -> str | None:
     if record["spec"]["strategy_name"] in (cfg.get("youtube.force_enabled") or []):
         return None
     result = record.get("validation") or None
-    net = (result or {}).get("net_r")
-    if isinstance(net, (int, float)) and not isinstance(net, bool):
-        return f"과거 검증에서 손실({net:+.3f}R)로 나왔습니다" if net < 0 else None
+    net = judged_r(result)
+    if net is not None:
+        span = (f"최근 {round(result['recent']['days'] / 365)}년 검증"
+                if result.get("recent") else "과거 검증")
+        return f"{span}에서 손실({net:+.3f}R)로 나왔습니다" if net < 0 else None
     if not bool(cfg.get("youtube.require_validation", False)):
         return None
     if result is None:
         return "아직 과거 검증을 하지 않았습니다. 검증을 통과해야 켤 수 있습니다"
-    return f"거래가 너무 적어({result.get('trades', 0)}건) 판정할 수 없습니다"
+    trades = (result.get("recent") or result).get("trades", 0)
+    return f"거래가 너무 적어({trades}건) 판정할 수 없습니다"
 
 
 def set_enabled(name: str, enabled: bool, cfg: Config | None = None) -> dict:

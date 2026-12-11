@@ -895,6 +895,11 @@ class FxTrader:
             "opened": self.state.opened,
             "closed": self.state.closed,
             "held": list(self._known.values()),
+            # 지금 투표에 들어가는 전략. 발언권(최근 성적)과는 별개다 — 여기 있어도
+            # 발언권이 없으면 주문에 영향을 주지 않는다.
+            "strategies": [{"strategy": s.name, "korean": getattr(s, "korean", "") or "",
+                            "youtube": s.name.startswith("yt_")}
+                           for s in self.strategies()],
         }
 
 

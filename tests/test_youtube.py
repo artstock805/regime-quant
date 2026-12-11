@@ -1196,3 +1196,120 @@ def test_the_prompt_forbids_inventing_the_other_side():
 def test_the_main_app_serves_the_youtube_routes():
     from src.server.app import app
     assert {"/api/youtube/strategies", "/api/youtube/extract"} <= set(app.openapi()["paths"])
+
+
+# ─── 통과 기준을 최근 구간으로 본다 (youtube.pass_recent_days) ────
+
+def _ledger(old_r: float, new_r: float, n_old: int = 200, n_new: int = 100) -> pd.DataFrame:
+    """2020년에 n_old 건, 2026년에 n_new 건. net 과 gross 가 같은 장부."""
+    when = (list(pd.date_range("2020-01-01", periods=n_old, freq="D", tz="UTC"))
+            + list(pd.date_range("2026-01-01", periods=n_new, freq="D", tz="UTC")))
+    one = pd.DataFrame({"symbol": "EURUSD", "exit_time": when,
+                        "r": [old_r] * n_old + [new_r] * n_new})
+    return pd.concat([one.assign(mode="net"), one.assign(mode="gross")], ignore_index=True)
+
+
+UNTIL = pd.Timestamp("2026-06-01", tz="UTC")
+
+
+def test_the_recent_window_decides_instead_of_the_whole_history():
+    out = validation.summarise(_ledger(-0.5, 0.2), recent_days=730, until=UNTIL)
+
+    assert out["net_r"] < 0, "전체 기간은 손실이다"
+    assert out["judged_r"] == 0.2 and out["recent"]["net_r"] == 0.2
+    assert out["recent"]["trades"] == 100 and out["recent"]["days"] == 730
+    assert out["recent"]["from"] == "2024-06-01" and out["recent"]["win_rate"] == 1.0
+
+
+def test_a_good_history_does_not_save_a_losing_recent_window():
+    out = validation.summarise(_ledger(0.5, -0.2), recent_days=730, until=UNTIL)
+    assert out["net_r"] > 0 and out["judged_r"] == -0.2
+
+
+def test_too_few_recent_trades_is_not_judged():
+    out = validation.summarise(_ledger(0.5, 0.2, n_new=validation.MIN_TRADES - 1),
+                               recent_days=730, until=UNTIL)
+    assert out["net_r"] > 0 and out["judged_r"] is None
+    assert out["recent"]["net_r"] is None and out["recent"]["trades"] == validation.MIN_TRADES - 1
+
+
+def test_without_a_recent_window_the_whole_history_decides():
+    out = validation.summarise(_ledger(-0.5, 0.2))
+    assert out["recent"] is None and out["judged_r"] == out["net_r"] < 0
+
+
+def test_the_committed_config_judges_the_last_two_years():
+    from src.config import load_config
+    assert load_config(use_local=False).get("youtube.pass_recent_days") == 730
+
+
+def test_a_validation_run_reports_the_recent_window(vcfg):
+    raw = dict(vcfg.raw)
+    raw["youtube"] = {**raw["youtube"], "pass_recent_days": 30}
+    out = validated(Config(raw))
+
+    assert out["recent"]["days"] == 30 and 0 < out["recent"]["trades"] < out["trades"]
+    assert out["judged_r"] == out["recent"]["net_r"]
+    assert validated(vcfg)["recent"] is None, "설정이 없으면 예전처럼 전체 기간만 본다"
+
+
+@pytest.mark.parametrize("net_r, judged, blocked", [(-0.05, 0.03, False), (0.05, -0.03, True)])
+def test_the_block_follows_the_recent_window_when_there_is_one(strict, net_r, judged, blocked):
+    record = store.save(raw_spec(), URL, cfg=strict)
+    result = {"net_r": net_r, "judged_r": judged, "trades": 900, "verdict": "x",
+              "recent": {"days": 730, "from": "2024-06-01", "trades": 100, "net_r": judged},
+              "spec_created_at": record["created_at"]}
+    assert store.set_validation("sma_trend", result, strict) is True
+
+    reason = store.block_reason(store.get("sma_trend", strict), strict)
+
+    assert (reason is not None) is blocked
+    if blocked:
+        assert "최근 2년 검증" in reason and "-0.030R" in reason
+
+
+def test_too_few_recent_trades_blocks_with_the_recent_count(strict):
+    record = store.save(raw_spec(), URL, cfg=strict)
+    result = {"net_r": 0.05, "judged_r": None, "trades": 900, "verdict": "x",
+              "recent": {"days": 730, "from": "2024-06-01", "trades": 7, "net_r": None},
+              "spec_created_at": record["created_at"]}
+    store.set_validation("sma_trend", result, strict)
+
+    assert "7건" in store.block_reason(store.get("sma_trend", strict), strict)
+
+
+@pytest.mark.parametrize("judged, kept", [(0.02, True), (-0.02, False), (None, False)])
+def test_the_list_keeps_what_passed_the_recent_window(vcfg, monkeypatch, judged, kept):
+    """전체 기간이 손실이어도 최근 구간이 플러스면 목록에 남는다. 반대면 보관함으로 간다."""
+    store.save(raw_spec(), URL, cfg=vcfg)
+    monkeypatch.setattr(validation, "load_config", lambda: vcfg)
+    monkeypatch.setattr(validation, "run", lambda spec_, cfg, progress=None: {
+        "trades": 900, "net_r": -0.04 if kept else 0.04, "judged_r": judged,
+        "interval": "1h", "pairs": 28})
+
+    assert validation.main(["sma_trend"]) == 0
+    assert len(store.load_all(vcfg)) == (1 if kept else 0)
+    assert validation.read_status(vcfg)["net_r"] == judged
+
+
+@pytest.mark.parametrize("auto, judged, enabled", [(True, 0.02, True), (True, -0.02, False),
+                                                   (False, 0.02, False)])
+def test_a_strategy_that_passes_is_switched_on_when_asked(vcfg, monkeypatch, auto, judged, enabled):
+    """youtube.auto_enable_passed 가 켜져 있으면 통과한 전략은 바로 투표에 들어간다."""
+    raw = dict(vcfg.raw)
+    raw["youtube"] = {**raw["youtube"], "auto_enable_passed": auto, "require_validation": True}
+    cfg = Config(raw)
+    store.save(raw_spec(), URL, cfg=cfg)
+    monkeypatch.setattr(validation, "load_config", lambda: cfg)
+    monkeypatch.setattr(validation, "run", lambda spec_, c, progress=None: {
+        "trades": 900, "net_r": judged, "judged_r": judged, "interval": "1h", "pairs": 28})
+
+    assert validation.main(["sma_trend"]) == 0
+
+    assert [s.name for s in enabled_strategies(cfg)] == (["yt_sma_trend"] if enabled else [])
+    assert validation.read_status(cfg)["enabled"] is enabled
+
+
+def test_the_committed_config_switches_on_what_passes():
+    from src.config import load_config
+    assert load_config(use_local=False).get("youtube.auto_enable_passed") is True
