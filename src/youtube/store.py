@@ -169,12 +169,18 @@ def block_reason(record: dict, cfg: Config | None = None) -> str | None:
     (저장소 기본 설정) **검증을 통과한 전략만** 켤 수 있다 — 검증하지 않은 전략과,
     거래가 너무 적어 판정하지 못한 전략도 막는다. 검증을 돌렸다는 것과 통과했다는
     것은 다르다. 판정이 없으면 괜찮다는 근거도 없다.
+
+    `youtube.force_enabled` 에 이름을 적은 전략은 막지 않는다 — 검증 결과를 보고도
+    사용자가 직접 켜겠다고 한 전략이다. 검증 기록은 그대로 남는다.
     """
+    cfg = cfg or load_config()
+    if record["spec"]["strategy_name"] in (cfg.get("youtube.force_enabled") or []):
+        return None
     result = record.get("validation") or None
     net = (result or {}).get("net_r")
     if isinstance(net, (int, float)) and not isinstance(net, bool):
         return f"과거 검증에서 손실({net:+.3f}R)로 나왔습니다" if net < 0 else None
-    if not bool((cfg or load_config()).get("youtube.require_validation", False)):
+    if not bool(cfg.get("youtube.require_validation", False)):
         return None
     if result is None:
         return "아직 과거 검증을 하지 않았습니다. 검증을 통과해야 켤 수 있습니다"

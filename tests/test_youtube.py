@@ -1136,6 +1136,44 @@ def test_the_reason_says_which_kind_of_block(strict):
     assert store.block_reason(store.get("winner", strict), strict) is None
 
 
+def test_a_daily_strategy_asks_for_enough_hourly_bars_to_warm_up():
+    """일봉 200일선을 1시간봉으로 받으면 200일치(여유 포함)가 필요하다."""
+    spec = {"strategy_name": "slow", "timeframe": "1d",
+            "indicators_needed": [{"name": "SMA", "params": {"period": 200}},
+                                  {"name": "RSI", "params": {"period": 2}}]}
+    assert YoutubeStrategy(spec).warmup_bars("1h") == 220 * 24
+    assert YoutubeStrategy({**spec, "timeframe": "1h"}).warmup_bars("1h") == 220
+    assert YoutubeStrategy({**spec, "indicators_needed": []}).warmup_bars("1h") == 0
+
+
+def test_training_reuses_signals_made_from_the_full_history():
+    """학습 구간만 잘라 다시 계산하면 긴 지표의 예열이 끊긴다 — 전체 봉의 신호를 그대로 쓴다."""
+    from src.live.signals import _WithHistory
+    index = pd.date_range("2026-01-01", periods=6, freq="h", tz="UTC")
+    full = pd.DataFrame({"direction": [0, 0, 1, 1, 0, -1], "strength": 1.0}, index=index)
+    wrapped = _WithHistory(YoutubeStrategy(
+        {"strategy_name": "slow", "timeframe": "1d", "indicators_needed": []}), full)
+
+    got = wrapped.generate(pd.DataFrame(index=index[3:]), pd.DataFrame(index=index[3:]))
+
+    assert wrapped.name == "yt_slow" and list(got["direction"]) == [1, 0, -1]
+
+
+def test_a_strategy_the_user_forced_on_skips_the_validation_block(strict):
+    """youtube.force_enabled 에 적은 전략만 손실 검증이어도 켤 수 있다. 다른 전략은 그대로 막힌다."""
+    raw = dict(strict.raw)
+    raw["youtube"] = {**raw["youtube"], "force_enabled": ["loser"]}
+    forced = Config(raw)
+    judged(forced, -0.1, name="loser")
+    judged(forced, -0.1, name="other")
+
+    assert store.block_reason(store.get("loser", forced), forced) is None
+    assert store.set_enabled("loser", True, forced)["enabled"] is True
+    assert [s.name for s in enabled_strategies(forced)] == ["yt_loser"]
+    with pytest.raises(store.BlockedError):
+        store.set_enabled("other", True, forced)
+
+
 # ─── 영상이 말하지 않은 방향은 만들지 않는다 ─────────────────────
 
 def test_a_long_only_video_stays_long_only():

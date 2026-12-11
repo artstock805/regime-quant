@@ -29,6 +29,10 @@ from ..regime import ALL_REGIMES, KOREAN, Regime
 class WeightParams:
     # 해당 레짐에서 이만큼 거래가 없으면 표본이 부족하다고 보고 발언권을 주지 않는다
     min_trades: int = 20
+    # 전략별로 따로 둔 최소 거래 수 ((전략 이름, 거래 수), ...). 일봉 기준처럼 거래가
+    # 드문 전략은 기본 문턱을 구조적으로 못 채운다. 낮출수록 적은 표본의 우연이
+    # 발언권을 정한다.
+    min_trades_by_strategy: tuple[tuple[str, int], ...] = ()
     # 기대 R배수가 이 값 이하면 가중치 0 (발언권 박탈)
     min_expectancy_r: float = 0.0
     # 한 전략이 독식하지 못하게 하는 상한
@@ -86,8 +90,10 @@ def score_by_regime(trades: pd.DataFrame, params: WeightParams | None = None) ->
                                      "win_rate", "total_r", "eligible"])
 
     rows = []
+    own_minimum = dict(p.min_trades_by_strategy)
     for (strat, reg), g in trades.groupby(["strategy", "regime"], dropna=True):
         exp_r = float(g["r_multiple"].mean())
+        min_trades = own_minimum.get(strat, p.min_trades)
         rows.append({
             "strategy": strat,
             "regime": reg,
@@ -95,7 +101,7 @@ def score_by_regime(trades: pd.DataFrame, params: WeightParams | None = None) ->
             "expectancy_r": exp_r,
             "win_rate": float((g["net_pnl"] > 0).mean()),
             "total_r": float(g["r_multiple"].sum()),
-            "eligible": bool(len(g) >= p.min_trades and exp_r > p.min_expectancy_r),
+            "eligible": bool(len(g) >= min_trades and exp_r > p.min_expectancy_r),
         })
     return pd.DataFrame(rows).sort_values(["regime", "expectancy_r"], ascending=[True, False])
 

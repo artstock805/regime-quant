@@ -65,6 +65,8 @@ MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 14
 _OHLCV = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
 
 SAME, RESAMPLED, UNSUPPORTED = "same", "resampled", "unsupported"
+# 지표의 가장 긴 기간에 얹는 여유. 휴장일로 비는 봉을 덮는다.
+WARMUP_MARGIN = 1.1
 
 
 def timeframe_mode(timeframe: str | None, base: str) -> str:
@@ -117,6 +119,19 @@ class YoutubeStrategy(Strategy):
     @classmethod
     def defaults(cls) -> dict:
         return {"hold_bars": 6}
+
+    def warmup_bars(self, interval: str) -> int:
+        """
+        지표가 값을 내기까지 필요한 봉 수 (받는 봉 기준). 일봉 200일선을 1시간봉으로
+        받으면 200일치가 있어야 한다 — 그보다 적게 주면 신호가 한 번도 나오지 않는다.
+        """
+        longest = max((int(value) for item in self.spec["indicators_needed"]
+                       for value in (item.get("params") or {}).values()
+                       if isinstance(value, (int, float)) and not isinstance(value, bool)),
+                      default=0)
+        have, want = MINUTES.get(interval), MINUTES.get(self.spec.get("timeframe"))
+        per_bar = want // have if have and want and want > have else 1
+        return int(longest * WARMUP_MARGIN) * per_bar
 
     def _condition(self, side: str, cols: dict, index: pd.Index) -> pd.Series:
         expr = self.spec["entry_conditions"][side]

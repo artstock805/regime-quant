@@ -394,6 +394,21 @@ def test_enough_bars_are_pulled_to_cover_the_training_window(trader):
     assert trader.bars_needed() >= train_days * (5 / 7) * per_day
 
 
+def test_a_slow_strategy_makes_the_engine_pull_more_bars(trader):
+    """일봉 200일선 같은 긴 지표는 기본 예열(300봉)로는 한 번도 값이 나오지 않는다."""
+    class Slow:
+        def warmup_bars(self, interval):
+            return 5280
+
+    class Fast:
+        def warmup_bars(self, interval):
+            return 10
+
+    plain = trader.bars_needed()
+    assert trader.bars_needed([Fast(), object()]) == plain
+    assert trader.bars_needed([Slow(), Fast()]) == plain - eng.WARMUP_BARS + 5280
+
+
 def test_the_bar_count_follows_the_timeframe(trader, monkeypatch):
     """4시간봉으로 바꾸면 봉 개수도 따라 줄어야 한다 — 같은 기간을 덮어야 하므로."""
     monkeypatch.setattr(type(trader), "interval",

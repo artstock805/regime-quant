@@ -129,6 +129,17 @@ def _load(cfg: Config, symbol: str, interval: str, *, use_derivatives: bool,
     return bars, compute_all(bars)
 
 
+class _WithHistory:
+    """전체 봉으로 미리 낸 신호를 잘린 구간에 그대로 돌려주는 전략 껍데기."""
+
+    def __init__(self, strategy, signals: pd.DataFrame) -> None:
+        self.name, self.regimes = strategy.name, strategy.regimes
+        self._signals = signals
+
+    def generate(self, df: pd.DataFrame, feats: pd.DataFrame) -> pd.DataFrame:
+        return self._signals.reindex(df.index)
+
+
 def signal_for(
     cfg: Config,
     symbol: str,
@@ -189,8 +200,14 @@ def signal_for(
     tr = bars.index >= cutoff
     train_bars, train_feats = bars[tr], feats[tr]
     weights = None
+    sigs = {s.name: s.generate(bars, feats) for s in strats}
     if len(train_bars) >= 500:
-        res = run_standalone(train_bars, train_feats, strats, interval=interval,
+        # 자기 지표를 받은 봉에서 직접 계산하는 전략은 학습 구간만 잘라 주면 예열이
+        # 끊긴다(일봉 200일선은 6개월 구간 안에서 한 번도 값이 안 나온다). 그런 전략은
+        # 전체 봉으로 낸 신호를 학습 구간에 그대로 쓴다.
+        train_strats = [_WithHistory(s, sigs[s.name]) if hasattr(s, "warmup_bars") else s
+                        for s in strats]
+        res = run_standalone(train_bars, train_feats, train_strats, interval=interval,
                              costs=cost, params=ep, initial_equity=10_000,
                              minute_df=None, regimes=reg_series[tr], symbol=symbol)
         trades = [r.trades for r in res.values() if not r.trades.empty]
@@ -202,7 +219,6 @@ def signal_for(
                                  {s.name: s.regimes for s in strats}, wp)
 
     # ── 신호
-    sigs = {s.name: s.generate(bars, feats) for s in strats}
     ens = combine(sigs, reg_series, weights, wp)
 
     last, prev = ens.iloc[-1], (ens.iloc[-2] if len(ens) >= 2 else ens.iloc[-1])

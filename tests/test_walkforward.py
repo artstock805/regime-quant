@@ -201,3 +201,15 @@ def test_score_by_regime_marks_eligibility():
     assert got[("a", "uptrend")] is True
     assert got[("b", "uptrend")] is False, "표본 부족"
     assert got[("c", "range")] is False, "기대값 음수"
+
+
+def test_a_strategy_can_have_its_own_minimum_trade_count():
+    """거래가 드문 전략(일봉 기준 등)만 따로 문턱을 낮춘다. 다른 전략과 기대값 조건은 그대로다."""
+    tr = _trades([("a", "uptrend", 8, 0.3), ("b", "uptrend", 8, 0.3),
+                  ("a", "range", 8, -0.1)])
+    wp = WeightParams(min_trades=20, min_trades_by_strategy=(("a", 8),))
+    s = score_by_regime(tr, wp)
+    got = {(r["strategy"], r["regime"]): r["eligible"] for _, r in s.iterrows()}
+    assert got[("a", "uptrend")] is True
+    assert got[("b", "uptrend")] is False, "따로 적지 않은 전략은 기본 문턱"
+    assert got[("a", "range")] is False, "문턱을 낮춰도 기대값이 음수면 발언권이 없다"

@@ -269,9 +269,12 @@ class FxTrader:
         return WeightParams(
             entry_threshold=float(self.cfg.get("fx.entry_threshold", 0.35)),
             calibrate_strength=bool(self.cfg.get("fx.calibrate_strength", True)),
+            min_trades_by_strategy=tuple(
+                (str(name), int(count)) for name, count in
+                (self.cfg.get("fx.min_trades_by_strategy") or {}).items()),
         )
 
-    def bars_needed(self) -> int:
+    def bars_needed(self, strategies=()) -> int:
         """
         받아 올 봉 개수. **학습 구간을 다 덮어야 한다.**
 
@@ -283,7 +286,11 @@ class FxTrader:
         train_days = int(self.cfg.get("backtest.walk_forward.train_months", 6)) * 31
         per_day = _BARS_PER_DAY.get(self.interval, 24)
         # 주말은 장이 닫힌다. 달력 일수를 그대로 곱하면 실제보다 많이 잡는다.
-        return int(train_days * (5 / 7) * per_day) + WARMUP_BARS
+        # 긴 지표를 쓰는 전략(일봉 200일선 등)은 예열이 더 필요하다. 모자라면 그 전략은
+        # 신호를 한 번도 내지 못한다.
+        slow = max((s.warmup_bars(self.interval) for s in strategies
+                    if hasattr(s, "warmup_bars")), default=0)
+        return int(train_days * (5 / 7) * per_day) + max(WARMUP_BARS, slow)
 
     def strategies(self):
         """
@@ -595,7 +602,7 @@ class FxTrader:
         **주문을 낼 브로커의 호가로** 신호를 계산한다. 트레이딩뷰 시세로
         계산하면 화면은 맞아 보여도 체결과 어긋난다 (제공자가 다르다).
         """
-        df = bars(pair.mt5, self.interval, self.bars_needed())
+        df = bars(pair.mt5, self.interval, self.bars_needed(strats))
         if df.empty:
             return None
         self._shock[pair.mt5] = fx_defense.shock(df, self.defense().shock_mult)
