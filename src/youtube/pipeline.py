@@ -65,6 +65,8 @@ SYSTEM_PROMPT = f"""너는 퀀트 트레이딩 전략 분석가다. <transcript>
 - BBANDS {{"period": N, "std": 2}} -> bb_upper_N, bb_mid_N, bb_lower_N
 - STOCH {{"k": K, "d": D}} -> stoch_k_K, stoch_d_K
 - MACD {{"fast": 12, "slow": 26, "signal": 9}} -> macd, macd_signal, macd_hist
+- UT_BOT {{"period": N, "mult": 2}} -> ut_trail_N (UT Bot 추적 손절선. 매수 신호: close > ut_trail_N and prev_close <= prev_ut_trail_N)
+- ORDER_BLOCK {{"period": N}} -> ob_sup_top_N, ob_sup_btm_N, ob_res_top_N, ob_res_btm_N (가장 최근의 지지·저항 박스 상단·하단. 박스가 없으면 조건은 거짓이 된다)
 기간은 1~{indicators.MAX_PERIOD} 범위다.
 
 진입 수식 규칙:

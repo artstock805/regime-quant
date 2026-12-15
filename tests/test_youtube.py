@@ -24,7 +24,8 @@ from conftest import make_candles
 from src.config import Config
 from src.fx import engine as eng
 from src.strategies import all_strategies, build_all
-from src.youtube import PREFIX, YoutubeStrategy, enabled_strategies, pipeline, spec, store
+from src.youtube import (PREFIX, YoutubeStrategy, enabled_strategies, indicators, pipeline,
+                         spec, store)
 from src.youtube.expr import ExpressionError, evaluate, names_in
 
 URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -1313,3 +1314,135 @@ def test_a_strategy_that_passes_is_switched_on_when_asked(vcfg, monkeypatch, aut
 def test_the_committed_config_switches_on_what_passes():
     from src.config import load_config
     assert load_config(use_local=False).get("youtube.auto_enable_passed") is True
+
+
+# ─── UT Bot 추적 손절선 (트레이딩뷰 Renewal_V 재구성 지표의 매수/매도 신호) ───
+
+
+def ut_bars(closes) -> pd.DataFrame:
+    """고가·저가가 종가 ±0.5 인 봉. True Range = max(1, |종가 변화| + 0.5)."""
+    frame = bars(closes)
+    return frame.assign(high=frame["close"] + 0.5, low=frame["close"] - 0.5)
+
+
+def test_the_ut_trail_only_rises_while_price_stays_above_it():
+    cols = indicators.columns(ut_bars([10.0, 10.4, 10.8, 10.6, 10.9]),
+                              [{"name": "UT_BOT", "params": {"period": 1, "mult": 2}}])
+
+    trail = cols["ut_trail_1"].to_numpy()
+
+    # 손절폭 = 2 × TR(1.0) = 2. 종가 − 2 가 직전 선보다 낮으면 선은 내려가지 않는다.
+    assert trail.tolist() == pytest.approx([8.0, 8.4, 8.8, 8.8, 8.9])
+
+
+def test_the_ut_trail_flips_above_price_when_the_close_breaks_it():
+    cols = indicators.columns(ut_bars([10.0, 10.4, 8.0, 7.9, 8.3, 10.5]),
+                              [{"name": "UT_BOT", "params": {"period": 1, "mult": 2}}])
+
+    trail = cols["ut_trail_1"].to_numpy()
+
+    # 8.0 이 선(8.4)을 깨면 선은 종가 + 2×TR(2.9) 로 넘어가고, 그 뒤로는 내려가기만 한다.
+    # 10.5 가 선(9.9)을 넘으면 다시 종가 − 2×TR(2.7) 로 내려온다.
+    assert trail.tolist() == pytest.approx([8.0, 8.4, 13.8, 9.9, 9.9, 5.1])
+
+
+@pytest.mark.parametrize("params", [{"period": 0}, {"period": 1, "mult": 0},
+                                    {"period": 1, "mult": 51}])
+def test_bad_ut_bot_parameters_are_rejected(params):
+    with pytest.raises(indicators.IndicatorError):
+        indicators.columns(ut_bars([10.0, 10.4, 10.8]),
+                           [{"name": "UT_BOT", "params": params}])
+
+
+def test_a_ut_buy_signal_needs_the_trend_to_agree():
+    """Renewal_V 재구성: UT Bot 매수 신호 + DaebuTrend 상승(CCI ≥ 0 ⇔ 종가 ≥ 평균)."""
+    renewal = spec.normalize(raw_spec(
+        strategy_name="renewal_v",
+        indicators_needed=[{"name": "UT_BOT", "params": {"period": 1, "mult": 2}},
+                           {"name": "SMA", "params": {"period": 3}}],
+        entry_conditions={
+            "long": "close > ut_trail_1 and prev_close <= prev_ut_trail_1 and close >= sma_3",
+            "short": "close < ut_trail_1 and prev_close >= prev_ut_trail_1 and close < sma_3"}))
+    frame = ut_bars([10.0, 10.4, 8.0, 7.9, 8.3, 10.5, 10.6, 8.0])
+
+    signal = YoutubeStrategy(renewal, hold_bars=1).generate(frame, None)["direction"]
+
+    # 10.5 가 선(9.9)을 위로 넘고 3봉 평균 위 → 매수. 8.0 두 번은 선을 깨고 평균 아래 → 매도.
+    assert signal.tolist() == [0, 0, -1, 0, 0, 1, 0, -1]
+
+
+def test_the_prompt_lists_every_supported_indicator_variable():
+    assert "UT_BOT" in pipeline.SYSTEM_PROMPT and "ut_trail_N" in pipeline.SYSTEM_PROMPT
+
+
+# ─── 지지·저항 박스 (Renewal_V 재구성 지표의 오더블록) ───────────────
+
+
+def box_bars(rows) -> pd.DataFrame:
+    """(고가, 저가, 종가) 로 만든 봉. 시가는 종가와 같다."""
+    high, low, close = (np.asarray(col, dtype="float64") for col in zip(*rows))
+    idx = pd.date_range("2026-01-01", periods=len(rows), freq="1h", tz="UTC")
+    return pd.DataFrame({"open": close, "high": high, "low": low, "close": close,
+                         "volume": np.full(len(rows), 100.0)}, index=idx)
+
+
+def nan_then(leading: int, *values: float) -> list[float]:
+    return [np.nan] * leading + list(values)
+
+
+def test_a_support_box_appears_when_the_close_breaks_a_swing_high():
+    frame = box_bars([(10, 9, 9.5), (9, 7, 8), (10, 8, 9), (11, 9, 10), (13, 10, 12),
+                      (12, 10.5, 11), (11.5, 10, 10.5), (12, 9.5, 11.5), (14, 11, 13.5),
+                      (13, 9, 9.2), (13, 9, 12.5)])
+
+    cols = indicators.columns(frame, [{"name": "ORDER_BLOCK", "params": {"period": 2}}])
+
+    # 스윙 고점 13(4번 봉)을 8번 봉 종가 13.5 가 넘는다. 그 사이 저가가 가장 낮은
+    # 7번 봉(12~9.5)이 지지 박스다. 9번 봉 몸통이 9.5 아래로 내려가면 박스는 깨진다.
+    assert cols["ob_sup_top_2"].tolist() == pytest.approx(nan_then(8, 12, np.nan, np.nan),
+                                                          nan_ok=True)
+    assert cols["ob_sup_btm_2"].tolist() == pytest.approx(nan_then(8, 9.5, np.nan, np.nan),
+                                                          nan_ok=True)
+    assert cols["ob_res_top_2"].isna().all()
+
+
+def test_a_resistance_box_appears_when_the_close_breaks_a_swing_low():
+    frame = box_bars([(10, 9, 9.5), (9, 7, 8), (10, 8, 9), (11, 9, 10), (10, 8.5, 9),
+                      (9, 6, 6.5), (12, 6, 11.5), (11.5, 8, 8.5)])
+
+    cols = indicators.columns(frame, [{"name": "ORDER_BLOCK", "params": {"period": 2}}])
+
+    # 스윙 저점 7(1번 봉)을 5번 봉 종가 6.5 가 깬다. 그 사이 고가가 가장 높은
+    # 3번 봉(11~9)이 저항 박스다. 6번 봉 몸통이 11 위로 올라가면 박스는 깨진다.
+    assert cols["ob_res_top_2"].tolist() == pytest.approx(nan_then(5, 11, np.nan, np.nan),
+                                                          nan_ok=True)
+    assert cols["ob_res_btm_2"].tolist() == pytest.approx(nan_then(5, 9, np.nan, np.nan),
+                                                          nan_ok=True)
+    # 6번 봉은 스윙 고점 11(3번 봉)도 넘으므로 5번 봉(9~6)이 새 지지 박스가 된다.
+    assert cols["ob_sup_top_2"].tolist() == pytest.approx(nan_then(6, 9, 9), nan_ok=True)
+    assert cols["ob_sup_btm_2"].tolist() == pytest.approx(nan_then(6, 6, 6), nan_ok=True)
+
+
+def test_order_blocks_never_look_at_later_bars():
+    rng = np.random.default_rng(7)
+    close = 100 + np.cumsum(rng.normal(0, 1, 400))
+    frame = box_bars(list(zip(close + rng.random(400), close - rng.random(400), close)))
+    wanted = [{"name": "ORDER_BLOCK", "params": {"period": 5}}]
+
+    full = pd.DataFrame(indicators.columns(frame, wanted)).filter(like="ob_")
+
+    assert full.notna().any().all()             # 박스가 실제로 생겨야 의미가 있다
+    for cut in (60, 211, 399):
+        part = pd.DataFrame(indicators.columns(frame.iloc[:cut], wanted)).filter(like="ob_")
+        pd.testing.assert_frame_equal(part, full.iloc[:cut])
+
+
+@pytest.mark.parametrize("period", [0, 1, 1001])
+def test_bad_order_block_periods_are_rejected(period):
+    with pytest.raises(indicators.IndicatorError):
+        indicators.columns(box_bars([(10, 9, 9.5)] * 5),
+                           [{"name": "ORDER_BLOCK", "params": {"period": period}}])
+
+
+def test_the_prompt_lists_the_order_block_variables():
+    assert "ORDER_BLOCK" in pipeline.SYSTEM_PROMPT and "ob_sup_top_N" in pipeline.SYSTEM_PROMPT

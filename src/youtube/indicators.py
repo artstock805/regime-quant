@@ -17,6 +17,9 @@
     BBANDS(period, std)      bb_upper_{period}, bb_mid_{period}, bb_lower_{period}
     STOCH(k, d)              stoch_k_{k}, stoch_d_{k}
     MACD(fast, slow, signal) macd, macd_signal, macd_hist
+    UT_BOT(period, mult)     ut_trail_{period}    UT Bot 추적 손절선 (손절폭 = mult × ATR)
+    ORDER_BLOCK(period)      ob_sup_top_{period}, ob_sup_btm_{period}, ob_res_top_{period},
+                             ob_res_btm_{period}  가장 최근의 살아 있는 지지·저항 박스
 
 직전 봉 값은 앞에 `prev_` 를 붙인다. shift(1) 이므로 과거만 본다.
 
@@ -29,10 +32,12 @@ from __future__ import annotations
 import math
 from typing import Callable, Iterable
 
+import numpy as np
 import pandas as pd
 
 from ..indicators import core
 from ..indicators.momentum import macd, rsi, stoch
+from .order_blocks import latest_boxes
 
 OHLCV = ("open", "high", "low", "close", "volume")
 PREV = "prev_"
@@ -115,10 +120,57 @@ def _macd(df, p):
     return {name: out[name] for name in ("macd", "macd_signal", "macd_hist")}
 
 
+def _ut_trail(close: np.ndarray, loss: np.ndarray) -> np.ndarray:
+    """
+    UT Bot Alerts 의 추적 손절선 (트레이딩뷰 공개 스크립트와 같은 점화식).
+
+        종가가 두 봉 연속 선 위   선 = max(직전 선, 종가 − 손절폭)   올라가기만 한다
+        종가가 두 봉 연속 선 아래 선 = min(직전 선, 종가 + 손절폭)   내려가기만 한다
+        종가가 선을 넘은 봉       선을 종가 반대편으로 옮긴다
+
+    직전 봉만 보므로 미래를 보지 않는다. 직전 선이 없으면 Pine 의 nz() 처럼 0 으로 둔다.
+    """
+    trail = np.full(len(close), np.nan)
+    prev_trail, prev_close = 0.0, np.nan
+    for i, (price, width) in enumerate(zip(close, loss)):
+        if np.isnan(price) or np.isnan(width):
+            prev_trail, prev_close = 0.0, price
+            continue
+        if price > prev_trail and prev_close > prev_trail:
+            trail[i] = max(prev_trail, price - width)
+        elif price < prev_trail and prev_close < prev_trail:
+            trail[i] = min(prev_trail, price + width)
+        else:
+            trail[i] = price - width if price > prev_trail else price + width
+        prev_trail, prev_close = trail[i], price
+    return trail
+
+
+def _ut_bot(df, p):
+    n = _period(p, default=10)
+    mult = _number(p, "mult", 1.0)
+    if not 0 < mult <= 50:
+        raise IndicatorError(f"mult 는 0 초과 50 이하여야 합니다: {mult}")
+    loss = mult * core.atr(df, n)
+    trail = _ut_trail(df["close"].to_numpy(dtype="float64"), loss.to_numpy(dtype="float64"))
+    return {f"ut_trail_{n}": pd.Series(trail, index=df.index)}
+
+
+def _order_block(df, p):
+    n = _period(p, default=10)
+    if n < 2:
+        raise IndicatorError(f"period 는 2 이상이어야 합니다: {n}")
+    boxes = latest_boxes(*(df[c].to_numpy(dtype="float64")
+                           for c in ("open", "high", "low", "close")), n)
+    return {f"ob_{key}_{n}": pd.Series(values, index=df.index)
+            for key, values in boxes.items()}
+
+
 _BUILDERS: dict[str, Callable[[pd.DataFrame, dict], dict[str, pd.Series]]] = {
     "SMA": _sma, "EMA": _ema, "RSI": _rsi, "ATR": _atr,
     "VOLUME_SMA": _volume_sma, "HIGHEST": _highest, "LOWEST": _lowest,
-    "BBANDS": _bbands, "STOCH": _stoch, "MACD": _macd,
+    "BBANDS": _bbands, "STOCH": _stoch, "MACD": _macd, "UT_BOT": _ut_bot,
+    "ORDER_BLOCK": _order_block,
 }
 SUPPORTED = tuple(sorted(_BUILDERS))
 
