@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Regime Quant · 거래 종합</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#151b24; --panel2:#1b222d; --line:#232b38;
+    --fg:#e6edf3; --dim:#8b98a9; --faint:#5c6875;
+    --up:#3fb950; --down:#f85149; --accent:#58a6ff; --warn:#d29922;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:14px/1.55 "Malgun Gothic","Segoe UI",system-ui,sans-serif}
+  a{color:var(--accent);text-decoration:none}
+  .wrap{max-width:1280px;margin:0 auto;padding:22px 20px 60px}
+
+  header{display:flex;align-items:center;gap:14px;margin-bottom:16px;flex-wrap:wrap}
+  nav{margin-left:auto;display:flex;gap:6px}
+  nav a{padding:6px 13px;border-radius:8px;border:1px solid var(--line);
+        font-size:12.5px;color:var(--dim)}
+  nav a.on{background:var(--panel2);color:var(--fg);border-color:#3a4757}
+  nav a:hover{border-color:#3a4757}
+  h1{font-size:19px;margin:0;letter-spacing:.2px}
+  .sub{color:var(--dim);font-size:12.5px;margin-top:2px}
+  .badge{padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:700;
+         border:1px solid #1f6f3a;color:var(--up);background:#0f2417}
+  .badge.live{border-color:#7a2a26;color:var(--down);background:#2a1212}
+
+  .bar{display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap;
+       font-size:12.5px;color:var(--dim)}
+  .bar select,.bar button{background:var(--panel2);color:var(--fg);
+       border:1px solid var(--line);border-radius:7px;padding:4px 9px;font:inherit}
+  .bar button{cursor:pointer}
+  .bar .right{margin-left:auto;color:var(--faint)}
+
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+         gap:10px;margin-bottom:16px}
+  .cell{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+        padding:11px 13px}
+  .cell .k{color:var(--dim);font-size:11.5px}
+  .cell .v{font-size:19px;font-weight:700;margin-top:3px;
+           font-variant-numeric:tabular-nums}
+  .cell .n{color:var(--faint);font-size:11px;margin-top:2px}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+        margin-bottom:16px;overflow:hidden}
+  .card h3{font-size:13px;margin:0;padding:12px 16px;color:var(--dim);
+           letter-spacing:.5px;font-weight:700;border-bottom:1px solid var(--line);
+           display:flex;gap:10px;align-items:baseline}
+  .card h3 small{font-weight:400;color:var(--faint);letter-spacing:0;font-size:11.5px}
+  .scroll{overflow:auto;max-height:460px}
+  .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+  @media(max-width:1500px){.cols{grid-template-columns:minmax(0,1fr);gap:0}}
+
+  table{width:100%;border-collapse:collapse;font-size:12.5px;
+        font-variant-numeric:tabular-nums}
+  th{position:sticky;top:0;background:#131922;color:var(--faint);font-weight:600;
+     text-align:right;padding:7px 11px;border-bottom:1px solid var(--line);
+     white-space:nowrap;z-index:1}
+  td{padding:6px 11px;text-align:right;border-bottom:1px solid #1a212b;
+     white-space:nowrap}
+  th.l,td.l{text-align:left}
+  tr:last-child td{border-bottom:0}
+  tr.unknown td{color:var(--dim)}
+  tfoot td{background:#131922;font-weight:700;border-top:1px solid var(--line)}
+  .pos{color:var(--up)} .neg{color:var(--down)}
+  .muted{color:var(--faint)}
+  .tag{font-size:10.5px;padding:1px 6px;border-radius:4px;border:1px solid var(--line);
+       color:var(--faint);margin-left:4px}
+  .empty{padding:16px;color:var(--faint);font-size:12.5px}
+  .errbox{background:#2a1212;border:1px solid #7a2a26;color:#ffb3ad;border-radius:10px;
+          padding:11px 14px;margin-bottom:16px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>거래 종합 <span class="badge" id="acct" hidden></span></h1>
+      <div class="sub">지금 들고 있는 거래와 끝난 거래를 한곳에서 — 전략을 계속 쓸지 정하는 곳</div>
+    </div>
+    <nav>
+      <a href="/">FX 상황판</a>
+      <a href="/trades" class="on">거래 종합</a>
+      <a href="/review">복기</a>
+    </nav>
+  </header>
+
+  <div class="bar">
+    <label>기간
+      <select id="days">
+        <option value="7">최근 7일</option>
+        <option value="30">최근 30일</option>
+        <option value="90" selected>최근 90일</option>
+        <option value="365">최근 1년</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="ours"> 엔진 거래만</label>
+    <button id="reload">새로고침</button>
+    <span class="right" id="stamp"></span>
+  </div>
+
+  <div id="error"></div>
+  <div class="cards" id="cards"></div>
+
+  <div class="card">
+    <h3>전략별 성적 <small>거래는 진입을 가장 세게 민 전략 하나에 붙입니다 · 합계 = 실현 + 평가</small></h3>
+    <div class="scroll" id="bystrategy"></div>
+  </div>
+
+  <div class="cols">
+    <div class="card">
+      <h3>진행 중인 거래 <small id="opennote"></small></h3>
+      <div class="scroll" id="open"></div>
+    </div>
+    <div class="card">
+      <h3>종목별 성적</h3>
+      <div class="scroll" id="bysymbol"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>완료한 거래 <small id="closednote"></small></h3>
+    <div class="scroll" id="closed"></div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+// 서버에서 온 문자열을 그대로 innerHTML 에 넣지 않는다.
+const esc = v => String(v ?? "").replace(/[&<>"']/g,
+  c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const REGIME_KO = {uptrend: "상승추세", downtrend: "하락추세",
+                   range: "횡보", high_vol: "고변동"};
+const REFRESH_MS = 30000;
+
+function signed(v, digits = 2) {
+  if (v === null || v === undefined) return '<span class="muted">—</span>';
+  const n = Number(v);
+  const cls = n > 0 ? "pos" : (n < 0 ? "neg" : "");
+  return `<span class="${cls}">${n > 0 ? "+" : ""}${n.toFixed(digits)}</span>`;
+}
+// 가격 자릿수는 종목마다 다르다. 뒤의 0 만 떼서 원래 정밀도를 살린다.
+const px = v => (v === null || v === undefined) ? '<span class="muted">—</span>'
+  : Number(v).toFixed(5).replace(/0+$/, "").replace(/\.$/, "");
+const pct = v => (v === null || v === undefined) ? '<span class="muted">—</span>'
+  : (v * 100).toFixed(0) + "%";
+const when = iso => {
+  const d = new Date(iso);
+  const p = n => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+function span(minutes) {
+  if (minutes >= 1440) return (minutes / 1440).toFixed(1) + "일";
+  if (minutes >= 60) return (minutes / 60).toFixed(1) + "시간";
+  return Math.max(0, minutes).toFixed(0) + "분";
+}
+const side = s => `<span class="${s === "LONG" ? "pos" : "neg"}">${
+  s === "LONG" ? "롱" : "숏"}</span>`;
+
+function strategies(t) {
+  const list = t.strategies || [];
+  if (!list.length) return '<span class="muted">전략 미상</span>';
+  const names = list.map(v => esc(v.korean || v.strategy));
+  const rest = names.length > 1 ? ` <span class="muted">+${names.length - 1}</span>` : "";
+  const tags = (t.group === "short" ? '<span class="tag">단기</span>' : "")
+    + (t.defense && t.defense.kind === "add" ? `<span class="tag">추가 ${t.defense.level}차</span>` : "")
+    + (t.defense && t.defense.kind === "hedge" ? '<span class="tag">양방</span>' : "");
+  return `<span title="${names.join(" + ")}">${names[0]}${rest}</span>${tags}`;
+}
+
+function cards(d) {
+  const t = d.totals, s = d.summary.all, cur = esc(d.account.currency || "");
+  const cell = (k, v, n) => `<div class="cell"><div class="k">${k}</div>
+    <div class="v">${v}</div><div class="n">${n}</div></div>`;
+  $("#cards").innerHTML =
+    cell("합계 손익", signed(t.net), `실현 + 평가 · ${cur}`)
+    + cell("실현 손익", signed(t.realised), `완료 ${t.closed}건`)
+    + cell("평가 손익", signed(t.unrealised), `진행 중 ${t.open}건`)
+    + cell("승률", pct(s.win_rate), `${s.wins}승 ${s.trades - s.wins}패`)
+    + cell("평균 R", signed(s.avg_r, 2), s.r_known ? `R 을 아는 ${s.r_known}건` : "R 기록 없음")
+    + cell("계좌 평가액", Number(d.account.equity).toLocaleString("en-US",
+           {minimumFractionDigits: 2, maximumFractionDigits: 2}),
+           `잔고 ${Number(d.account.balance).toLocaleString("en-US",
+           {minimumFractionDigits: 2, maximumFractionDigits: 2})} ${cur}`);
+}
+
+function scoreTable(rows, firstHead) {
+  if (!rows.length) return '<div class="empty">이 기간에 거래가 없습니다.</div>';
+  const body = rows.map(r => `<tr class="${r.key === "unknown" ? "unknown" : ""}">
+      <td class="l"><b>${esc(r.label)}</b></td>
+      <td>${r.open || '<span class="muted">0</span>'}</td>
+      <td>${r.open ? signed(r.unrealised) : '<span class="muted">—</span>'}</td>
+      <td>${r.closed.trades || '<span class="muted">0</span>'}</td>
+      <td>${pct(r.closed.win_rate)}</td>
+      <td>${r.closed.trades ? signed(r.closed.net) : '<span class="muted">—</span>'}</td>
+      <td>${signed(r.closed.avg_r)}</td>
+      <td>${signed(r.total)}</td>
+    </tr>`).join("");
+  return `<table><thead><tr>
+      <th class="l">${firstHead}</th><th>진행 중</th><th>평가손익</th><th>완료</th>
+      <th>승률</th><th>실현손익</th><th>평균 R</th><th>합계</th>
+    </tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function openTable(rows) {
+  if (!rows.length) return '<div class="empty">지금 들고 있는 거래가 없습니다.</div>';
+  const now = Date.now();
+  const body = rows.map(p => `<tr>
+      <td class="l">${when(p.opened_at)}</td>
+      <td class="l"><b>${esc(p.display || p.symbol)}</b></td>
+      <td class="l">${side(p.side)}</td>
+      <td>${p.volume}</td>
+      <td>${px(p.entry_price)}</td>
+      <td>${px(p.current_price)}</td>
+      <td>${px(p.stop_loss)}</td>
+      <td>${signed(Number(p.profit || 0) + Number(p.swap || 0))}</td>
+      <td>${span((now - new Date(p.opened_at).getTime()) / 60000)}</td>
+      <td class="l">${strategies(p)}</td>
+    </tr>`).join("");
+  return `<table><thead><tr>
+      <th class="l">진입 시각</th><th class="l">종목</th><th class="l">방향</th>
+      <th>수량</th><th>진입가</th><th>현재가</th><th>손절가</th><th>평가손익</th>
+      <th>보유</th><th class="l">전략</th>
+    </tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function closedTable(rows) {
+  if (!rows.length) return '<div class="empty">이 기간에 완료한 거래가 없습니다.</div>';
+  const body = rows.map(t => `<tr>
+      <td class="l">${when(t.closed_at)}</td>
+      <td class="l"><b>${esc(t.display)}</b></td>
+      <td class="l">${side(t.side)}</td>
+      <td>${t.volume}</td>
+      <td>${px(t.entry_price)}</td>
+      <td>${px(t.exit_price)}</td>
+      <td>${signed(t.profit)}</td>
+      <td>${signed(t.r_multiple)}</td>
+      <td>${span(t.held_minutes)}</td>
+      <td class="l">${t.regime ? esc(REGIME_KO[t.regime] ?? t.regime) : ""}</td>
+      <td class="l">${strategies(t)}</td>
+      <td class="l muted">${esc(t.source_label || (t.ours ? "엔진" : "수동"))}</td>
+    </tr>`).join("");
+  return `<table><thead><tr>
+      <th class="l">청산 시각</th><th class="l">종목</th><th class="l">방향</th>
+      <th>수량</th><th>진입가</th><th>청산가</th><th>손익</th><th>R</th>
+      <th>보유</th><th class="l">국면</th><th class="l">전략</th><th class="l">출처</th>
+    </tr></thead><tbody>${body}</tbody></table>`;
+}
+
+let latest = 0;
+
+async function load() {
+  // 기간을 바꾼 직후 30초 갱신이 겹치면 늦게 온 옛 응답이 화면을 덮는다.
+  const mine = ++latest;
+  let d;
+  try {
+    const r = await fetch(`/api/fx/overview?days=${$("#days").value}` +
+                          `&only_ours=${$("#ours").checked}`);
+    d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || r.status);
+  } catch (e) {
+    if (mine !== latest) return;
+    $("#error").innerHTML = `<div class="errbox">거래를 읽지 못했습니다 — ${
+      esc(e.message)}</div>`;
+    return;
+  }
+  if (mine !== latest) return;
+  $("#error").innerHTML = "";
+  const badge = $("#acct");
+  badge.hidden = false;
+  badge.textContent = d.account.is_demo ? "데모 계좌" : "실계좌";
+  badge.classList.toggle("live", !d.account.is_demo);
+
+  cards(d);
+  $("#bystrategy").innerHTML = scoreTable(d.by_strategy, "전략");
+  $("#bysymbol").innerHTML = scoreTable(d.by_symbol, "종목");
+  $("#open").innerHTML = openTable(d.open);
+  $("#closed").innerHTML = closedTable(d.closed);
+  $("#opennote").textContent = `${d.totals.open}건`;
+  $("#closednote").textContent = `${d.totals.closed}건` +
+    (d.truncated ? ` · 최근 ${d.closed.length}건만 표시` : "");
+  $("#stamp").textContent =
+    `${new Date().toLocaleTimeString("ko-KR")} 기준 · 시각은 이 PC 의 현지 시간 · 30초마다 갱신`;
+}
+
+$("#days").onchange = load;
+$("#ours").onchange = load;
+$("#reload").onclick = load;
+load();
+setInterval(load, REFRESH_MS);
+</script>
+</body>
+</html>
