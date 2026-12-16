@@ -309,6 +309,10 @@ live:
   # 확신도를 자기 최근 분포의 백분위로 바꾼다 — 문턱이 같은 뜻을 갖게 한다
   calibrate_strength: true
   entry_threshold: 0.85
+  # FX 엔진의 동시 보유 한도 — 한 투표 군이 동시에 들고 갈 **종목 수**. 역행 대응으로
+  # 한 종목에 포지션이 여럿 쌓여도 한 자리만 쓴다. 적지 않으면 3 이다.
+  # (2026-12-16 사용자 요청으로 3 → 5)
+  max_positions: 5
   # 비워 두면 위의 universe 를 쓴다. 129종목 전체를 보려면
   # scripts/signals.py --universe runs/universe_final.json
   symbols: []
