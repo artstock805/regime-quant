@@ -25,6 +25,17 @@
 단계를 넘긴 봉의 마감 가격에 나간다. 한 봉에 여러 단계를 건너뛰어도 한 번에 한
 단계만 추가한다.
 
+**증거금 수익률 기준 규칙** (`leverage` > 0 일 때). 손절 거리(1R) 대신 포지션의
+수익률로 잰다 — 평균 단가에서 움직인 비율 × leverage. 100배면 가격 0.40% 가
+수익률 40% 다. 계좌의 실제 레버리지와는 상관없는 **환산 기준**이다.
+
+    분할 진입   수익률이 −add_gap 에 닿으면 추가한다. **평균 단가에서 잰다** —
+                추가할 때마다 평균이 따라 내려오므로 다음 자리도 따라 내려온다.
+    트레일링    수익률이 trail_start 를 넘으면 가장 좋았던 자리에서 trail_gap 만큼
+                뒤에 **브로커 손절을 걸고 끌어올린다.** 되돌리면 그 손절이 묶음을
+                닫는다. 30초마다 본다. 손절이 브로커에 있으므로 앱이 꺼져도, 다시
+                켜도 지켜진다. 이때 목표가는 걸지 않는다 — 청산은 트레일링이 맡는다.
+
 **역할은 주문 태그 끝에 남긴다.** `m0` 첫 진입, `m1`~`m9` 추가, `h` 양방 대응.
 기억에만 두면 재시작한 순간 묶음을 잃는다 — 엔진은 매 바퀴 MT5 의 포지션에서
 묶음을 다시 읽는다. 표식이 없는 포지션(이 기능 전에 연 것)은 예전처럼 다룬다.
@@ -65,9 +76,27 @@ class Rules:
     # 처음 노렸던 수익을 목표로 한다. 깊이 물린 묶음은 수익을 노리지 않고 빠져나온다.
     # 0 이면 쓰지 않는다.
     breakeven_after: int = 0
+    # 증거금 수익률로 환산하는 배수(100 → 가격 1% = 수익률 100%). 0 이면 아래 셋을
+    # 쓰지 않는다. 계좌의 실제 레버리지가 아니라 환산 기준이다.
+    leverage: float = 0.0
+    # 분할 간격. 묶음의 수익률이 −add_gap 에 닿으면 추가한다 (0.40 → −40%).
+    add_gap: float = 0.0
+    # 최소수익. 수익률이 이만큼 나야 트레일링이 걸린다 (0.07 → +7%).
+    trail_start: float = 0.0
+    # 트레일링. 가장 좋았던 수익률에서 이만큼 되돌리면 청산한다 (0.03 → 3%).
+    trail_gap: float = 0.0
+
+    @property
+    def margin_adds(self) -> bool:
+        """추가 진입 자리를 손절 거리가 아니라 수익률로 정하는가."""
+        return self.leverage > 0 and self.add_gap > 0
+
+    @property
+    def trailing(self) -> bool:
+        return self.leverage > 0 and self.trail_start > 0 and self.trail_gap > 0
 
     def as_dict(self) -> dict:
-        return asdict(self)
+        return {**asdict(self), "margin_adds": self.margin_adds, "trailing": self.trailing}
 
 
 def rules(cfg) -> Rules:
@@ -81,7 +110,11 @@ def rules(cfg) -> Rules:
                  shock_mult=float(get("shock_mult", 2.0)),
                  final_stop=bool(get("final_stop", True)),
                  seed_stop=min(max(float(get("seed_stop", 0.0)), 0.0), 1.0),
-                 breakeven_after=max(int(get("breakeven_after", 0)), 0))
+                 breakeven_after=max(int(get("breakeven_after", 0)), 0),
+                 leverage=max(float(get("leverage", 0.0)), 0.0),
+                 add_gap=max(float(get("add_gap", 0.0)), 0.0),
+                 trail_start=max(float(get("trail_start", 0.0)), 0.0),
+                 trail_gap=max(float(get("trail_gap", 0.0)), 0.0))
 
 
 def base_suffix(step: float, point: float) -> str:
@@ -187,8 +220,35 @@ class Basket:
     def volume(self) -> float:
         return sum(float(p["volume"]) for p in self.legs)
 
+    @property
+    def average(self) -> float:
+        """묶음의 평균 단가 (수량 가중)."""
+        return sum(float(p["volume"]) * float(p["entry_price"]) for p in self.legs) / self.volume
+
+    def margin_return(self, price: float) -> float:
+        """이 가격에서 묶음의 증거금 수익률 (0.07 = +7%)."""
+        average = self.average
+        return self.sign * (price - average) / average * self.rules.leverage
+
+    def trail_stop(self, price: float) -> float | None:
+        """
+        이 가격에서 걸어야 할 트레일링 손절. 아직 최소수익에 못 미쳤으면 None.
+
+        **지금 가격 기준이다** — 더 좋았던 때의 손절은 이미 브로커에 걸려 있다.
+        부르는 쪽이 그것보다 유리할 때만 옮기면 "가장 좋았던 자리"가 기억된다.
+        """
+        rules = self.rules
+        if not rules.trailing:
+            return None
+        gain = self.margin_return(price)
+        if gain < rules.trail_start:
+            return None
+        return self.average * (1 + self.sign * (gain - rules.trail_gap) / rules.leverage)
+
     def reached(self, price: float) -> bool:
         """가격이 다음 추가 단계에 닿았는가."""
+        if self.rules.margin_adds:
+            return self.margin_return(price) <= -self.rules.add_gap + 1e-9
         trigger = float(self.base["entry_price"]) - self.sign * (self.level + 1) * self.step
         # 단계 가격은 나눗셈으로 나온다. 정확히 닿은 가격이 소수 오차로 빠지지 않게.
         return self.sign * (trigger - price) >= -1e-9

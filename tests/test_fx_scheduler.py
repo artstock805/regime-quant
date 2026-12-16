@@ -50,6 +50,9 @@ class FakeEngine(eng.FxTrader):
     def _seed_stop(self):
         return False                 # 계좌 손실 한도는 설정·계좌가 필요하다. 여기는 루프만 본다.
 
+    def _trail(self):
+        pass                         # 트레일링도 설정·계좌가 필요하다.
+
     def run_once(self):
         if self.explode:
             raise RuntimeError("한 바퀴 실패")

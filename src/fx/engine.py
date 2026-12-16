@@ -453,6 +453,12 @@ class FxTrader:
             try:
                 if self._seed_stop():       # 계좌 손실 한도 — 봉 마감을 기다리지 않는다
                     break
+                try:
+                    self._trail()           # 트레일링 손절도 봉 마감을 기다리지 않는다
+                except Exception as exc:
+                    # 여기서 막히면 아래의 봉 점검(진입·신호 청산·추가 진입)까지 선다.
+                    self.journal.write("error", where="trail",
+                                       message=f"{type(exc).__name__}: {exc}")
                 newest = self._newest_bar()
                 self.state.checks += 1
                 if newest and newest != self.state.last_bar:
@@ -524,6 +530,53 @@ class FxTrader:
             for other in {id(t): t for t in (self, *traders())}.values():
                 other.kill(reason)
         return True
+
+    # ─── 트레일링 청산 ───────────────────────────────────────────
+
+    def _trail(self) -> None:
+        """
+        수익이 최소수익을 넘은 묶음의 손절을 가격 뒤로 끌어올린다 (src/fx/defense.py).
+
+        **유리한 쪽으로만 옮긴다.** 되돌리면 브로커가 그 손절로 묶음을 닫는다 —
+        닫힌 것은 다음 바퀴의 대조가 장부에 적는다. 양방 대응이 열린 묶음은 손실이
+        묶여 있으므로 건드리지 않는다. 목표가가 걸려 있던 포지션은 그대로 둔다.
+        """
+        rules = self.defense()
+        if not (rules.enabled and rules.trailing):
+            return
+        with self._lock:
+            mine = [p for p in positions().values()
+                    if broker.ours(p) and broker.group_of(p) == self.group.name]
+            for symbol in sorted({p["symbol"] for p in mine}):
+                si = symbol_info(symbol)
+                basket = fx_defense.basket_of(
+                    [p for p in mine if p["symbol"] == symbol], rules, si.point)
+                if basket is None or basket.hedge is not None:
+                    continue
+                price = basket.base.get("current_price")
+                stop = basket.trail_stop(float(price)) if price else None
+                if stop is None:
+                    continue
+                # **묶음 전체가 같은 손절을 쓴다** — 이미 걸린 것 중 가장 유리한 것보다
+                # 물러서지 않는다. 다리마다 손절이 다르면 첫 진입만 먼저 닫히고
+                # 남은 추가분은 묶음으로 읽히지 않아 버려진다.
+                pick = max if basket.sign > 0 else min
+                stop = pick([stop, *(float(leg["stop_loss"]) for leg in basket.legs
+                                     if leg.get("stop_loss")
+                                     and basket.sign * (float(leg["stop_loss"]) - basket.average) > 0)])
+                for leg in basket.legs:
+                    held = leg.get("stop_loss")
+                    if held and abs(stop - float(held)) < si.point:
+                        continue
+                    try:
+                        broker.move_stop(int(leg["ticket"]), stop, leg.get("take_profit"))
+                    except MT5Error as exc:
+                        # 못 옮겨도 30초 뒤에 다시 본다. 한 번만 적으면 원인을 놓친다.
+                        self.journal.write("error", where="trail", ticket=leg["ticket"],
+                                           message=str(exc))
+                        continue
+                    if str(leg["ticket"]) in self._known:
+                        self._known[str(leg["ticket"])]["stop_loss"] = stop
 
     # ─── 한 회 ───────────────────────────────────────────────────
 
@@ -702,7 +755,9 @@ class FxTrader:
             tag_value += fx_defense.base_suffix(sig.risk_per_unit, si.point)
         try:
             fill = broker.open_position(
-                pair.mt5, side, lots, stop, sig.target_price,
+                # 트레일링으로 청산하는 설정이면 목표가를 걸지 않는다.
+                pair.mt5, side, lots, stop,
+                None if rules.enabled and rules.trailing else sig.target_price,
                 tag_value=tag_value, allow_live=self.allow_live)
         except MT5Error as exc:
             self.journal.write("reject", symbol=pair.canonical, side=side,
@@ -773,7 +828,7 @@ class FxTrader:
             pair, basket, sig, acct, si, kind="martingale", level=level,
             side=basket.side, lots=lots, stop=basket.final_stop, target=None,
             tag_value=basket.tag(f"m{level}"))
-        if fill is not None:
+        if fill is not None and not basket.rules.trailing:
             self._retarget(basket, fill, ep)
 
     def _defense_order(self, pair: Pair, basket: fx_defense.Basket, sig: SymbolSignal,

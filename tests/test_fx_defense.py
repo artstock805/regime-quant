@@ -402,7 +402,10 @@ def test_the_status_shows_the_rules(desk):
     assert trader.status()["defense"] == {"enabled": True, "max_adds": 3,
                                           "multiplier": 2.0, "shock_mult": 2.0,
                                           "final_stop": True, "seed_stop": 0.0,
-                                          "breakeven_after": 0}
+                                          "breakeven_after": 0,
+                                          "leverage": 0.0, "add_gap": 0.0,
+                                          "trail_start": 0.0, "trail_gap": 0.0,
+                                          "margin_adds": False, "trailing": False}
 
 
 # ─── 2회 이상 추가한 묶음은 본전에서 닫는다 ──────────────────────
@@ -684,3 +687,164 @@ def test_the_rules_default_to_off_and_are_clamped():
 def test_volumes_are_rounded_down_to_the_lot_step():
     assert defense.round_step(0.279, 0.01) == pytest.approx(0.27)
     assert np.isclose(defense.round_step(0.2, 0.01), 0.2)
+
+
+# ─── 증거금 수익률 기준 규칙 (분할 진입 + 트레일링 청산) ─────────
+#
+# 안정형: 레버리지 100배로 환산한 포지션 수익률로 잰다.
+#   분할 간격 40% → 평균 단가에서 0.40% 역행하면 추가 (최대 2회, 같은 수량)
+#   최소수익 7%   → 평균 단가에서 0.07% 이익이 나야 트레일링이 걸린다
+#   트레일링 3%   → 가장 좋았던 자리에서 0.03% 되돌리면 청산
+
+@pytest.fixture
+def stable(tmp_path, monkeypatch):
+    trader, book, drive = make_desk(
+        tmp_path, monkeypatch, final_stop=False, max_adds=2, multiplier=1.0,
+        leverage=100, add_gap=0.40, trail_start=0.07, trail_gap=0.03)
+    monkeypatch.setattr(eng, "positions", lambda: {
+        k: {**v, "current_price": book.price} for k, v in book.live.items()})
+    return trader, book, drive
+
+
+def trail(trader, book, price: float) -> None:
+    """가격이 여기 왔을 때 봉 사이 점검(30초마다)이 한 번 돈다."""
+    book.price = price
+    trader._trail()
+
+
+def test_with_trailing_the_entry_carries_no_target(stable):
+    trader, book, drive = stable
+    enter(drive)
+    (base,) = book.live.values()
+    assert base["take_profit"] is None, "청산은 트레일링이 맡는다"
+    assert base["stop_loss"] is None
+
+
+def test_nothing_is_added_before_the_margin_loss_reaches_the_gap(stable):
+    trader, book, drive = stable
+    enter(drive)
+    drive(1.0960)                  # -0.36% → 증거금 -36%
+    assert len(book.live) == 1
+
+
+def test_a_forty_percent_margin_loss_adds_the_same_size(stable):
+    trader, book, drive = stable
+    enter(drive)
+    drive(1.0955)                  # -0.41%
+    assert sorted(p["volume"] for p in book.live.values()) == [0.10, 0.10]
+    assert all(p["take_profit"] is None for p in book.live.values())
+
+
+def test_the_next_add_is_measured_from_the_average_price(stable):
+    trader, book, drive = stable
+    enter(drive)
+    drive(1.0955)                  # 평균 1.09775 → 다음 추가는 그 0.40% 아래 1.09336
+    drive(1.0937)
+    assert len(book.live) == 2, "아직 평균에서 -40% 가 아니다"
+    drive(1.0933)
+    assert len(book.live) == 3
+
+
+def test_margin_adds_stop_after_two(stable):
+    trader, book, drive = stable
+    enter(drive)
+    for price in (1.0955, 1.0900, 1.0800, 1.0700):
+        drive(price)
+    assert len(book.live) == 3
+
+
+def test_no_trailing_stop_before_the_minimum_profit(stable):
+    trader, book, drive = stable
+    enter(drive)
+    trail(trader, book, 1.1005)    # +0.045% → 증거금 +4.5%
+    assert next(iter(book.live.values()))["stop_loss"] is None
+
+
+def test_past_the_minimum_profit_the_stop_trails_three_percent_behind(stable):
+    trader, book, drive = stable
+    enter(drive)
+    trail(trader, book, 1.1010)    # +9.1%
+    (base,) = book.live.values()
+    assert base["stop_loss"] == pytest.approx(1.1010 - 1.1000 * 0.0003)
+
+
+def test_the_trailing_stop_only_moves_in_our_favour(stable):
+    trader, book, drive = stable
+    enter(drive)
+    trail(trader, book, 1.1010)
+    trail(trader, book, 1.1008)    # 되돌림 — 손절은 그 자리
+    (base,) = book.live.values()
+    assert base["stop_loss"] == pytest.approx(1.1010 - 1.1000 * 0.0003)
+    trail(trader, book, 1.1020)
+    assert base["stop_loss"] == pytest.approx(1.1020 - 1.1000 * 0.0003)
+
+
+def test_the_stop_trails_the_whole_basket_from_its_average(stable):
+    trader, book, drive = stable
+    enter(drive)
+    drive(1.0955)                  # 평균 1.09775
+    trail(trader, book, 1.0980)    # 평균 기준 +2.3% — 아직
+    assert all(p["stop_loss"] is None for p in book.live.values())
+    trail(trader, book, 1.0990)    # +11.4%
+    stops = {p["stop_loss"] for p in book.live.values()}
+    assert len(stops) == 1
+    assert stops.pop() == pytest.approx(1.0990 - 1.09775 * 0.0003)
+
+
+def test_a_short_basket_trails_downwards(stable):
+    trader, book, drive = stable
+    drive(sig=Signal("숏진입", -1))
+    trail(trader, book, 1.0990)    # 숏 +9.1%
+    (base,) = book.live.values()
+    assert base["stop_loss"] == pytest.approx(1.0990 + 1.1000 * 0.0003)
+
+
+def test_trailing_leaves_a_target_that_was_already_there(stable):
+    trader, book, drive = stable
+    enter(drive)
+    (base,) = book.live.values()
+    base["take_profit"] = 1.1075   # 규칙을 바꾸기 전에 연 포지션
+    trail(trader, book, 1.1010)
+    assert base["take_profit"] == 1.1075 and base["stop_loss"] is not None
+
+
+def test_the_engine_loop_trails_between_bars(stable, monkeypatch):
+    trader, book, drive = stable
+    calls = []
+    monkeypatch.setattr(trader, "_trail", lambda: (calls.append(1), trader._stop.set()))
+    monkeypatch.setattr(trader, "_newest_bar", lambda: None)
+    trader._poll()
+    assert calls == [1]
+
+
+def test_margin_rules_are_off_unless_configured(nostop):
+    trader, book, drive = nostop
+    rules = trader.defense()
+    assert rules.trailing is False and rules.margin_adds is False
+    enter(drive)
+    assert next(iter(book.live.values()))["take_profit"] is not None
+
+
+def test_a_leg_left_behind_is_brought_up_to_the_baskets_stop(stable):
+    """손절 이동이 한 다리에서 실패했어도 다음 점검에서 같은 자리로 맞춘다."""
+    trader, book, drive = stable
+    enter(drive)
+    drive(1.0955)
+    trail(trader, book, 1.0990)
+    best = max(p["stop_loss"] for p in book.live.values())
+    list(book.live.values())[1]["stop_loss"] = None
+    trail(trader, book, 1.0988)    # 되돌리는 중 — 새로 계산한 손절은 더 낮다
+    assert {p["stop_loss"] for p in book.live.values()} == {best}
+
+
+def test_a_trailing_failure_does_not_stop_the_bar_check(stable, monkeypatch):
+    trader, book, drive = stable
+    seen = []
+
+    def boom():
+        raise RuntimeError("MT5 끊김")
+
+    monkeypatch.setattr(trader, "_trail", boom)
+    monkeypatch.setattr(trader, "_newest_bar", lambda: (seen.append(1), trader._stop.set())[0])
+    trader._poll()
+    assert seen == [1], "트레일링이 실패해도 새 봉은 확인한다"
