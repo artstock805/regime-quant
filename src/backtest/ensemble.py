@@ -33,6 +33,14 @@ class WeightParams:
     # 드문 전략은 기본 문턱을 구조적으로 못 채운다. 낮출수록 적은 표본의 우연이
     # 발언권을 정한다.
     min_trades_by_strategy: tuple[tuple[str, int], ...] = ()
+    # 성적과 무관하게 **모든 국면에서 이 가중치로** 투표시킬 전략 ((전략 이름, 가중치), ...).
+    # 사용자가 검증 결과를 보고도 직접 돌려 보겠다고 한 전략이다. 다른 전략의 가중치는
+    # 건드리지 않으므로 그 국면의 가중치 합이 1 을 넘는다.
+    forced_weights: tuple[tuple[str, float], ...] = ()
+    # 발언권 심사(거래 수·기대값)를 건너뛴다. 모든 전략이 **선언한 국면에서 가중치 1** 로
+    # 투표하므로 전략 하나의 신호만으로 진입 문턱을 넘을 수 있고, 반대 신호끼리는 상쇄된다.
+    # 과거 성적으로 거르지 않고 실제로 돌려 보며 판단하려는 설정이다.
+    skip_track_record: bool = False
     # 기대 R배수가 이 값 이하면 가중치 0 (발언권 박탈)
     min_expectancy_r: float = 0.0
     # 한 전략이 독식하지 못하게 하는 상한
@@ -113,6 +121,7 @@ def derive_weights(
 ) -> pd.DataFrame:
     """
     레짐 × 전략 가중치 행렬. 각 레짐의 가중치 합은 1(발언권 있는 전략이 없으면 0).
+    forced_weights 에 적힌 전략은 그 합과 별개로 정한 가중치를 받는다.
 
     strategy_regimes 는 전략이 스스로 선언한 유효 국면이다. 선언하지 않은 국면에서는
     성과가 좋아도 가중치를 주지 않는다 — 우연히 맞은 것을 실력으로 오인하지 않기 위해.
@@ -122,10 +131,11 @@ def derive_weights(
     matrix = pd.DataFrame(
         0.0, index=[str(r) for r in ALL_REGIMES], columns=strategies, dtype="float64"
     )
-    if scores.empty:
-        return matrix
+    if p.skip_track_record:
+        for strat, declared in strategy_regimes.items():
+            matrix.loc[[str(r) for r in declared if str(r) in matrix.index], strat] = 1.0
 
-    for reg in matrix.index:
+    for reg in matrix.index if not (scores.empty or p.skip_track_record) else ():
         rows = scores[(scores["regime"] == reg) & scores["eligible"]]
         raw: dict[str, float] = {}
         for _, row in rows.iterrows():
@@ -164,6 +174,9 @@ def derive_weights(
         for k, v in w.items():
             matrix.loc[reg, k] = v
 
+    for strat, weight in p.forced_weights:
+        if strat in matrix.columns:
+            matrix[strat] = float(weight)
     return matrix
 
 

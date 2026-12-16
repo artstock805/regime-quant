@@ -272,6 +272,10 @@ class FxTrader:
             min_trades_by_strategy=tuple(
                 (str(name), int(count)) for name, count in
                 (self.cfg.get("fx.min_trades_by_strategy") or {}).items()),
+            forced_weights=tuple(
+                (str(name), float(weight)) for name, weight in
+                (self.cfg.get("fx.forced_weights") or {}).items()),
+            skip_track_record=bool(self.cfg.get("fx.skip_track_record", False)),
         )
 
     def bars_needed(self, strategies=()) -> int:

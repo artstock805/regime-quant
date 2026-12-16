@@ -213,3 +213,37 @@ def test_a_strategy_can_have_its_own_minimum_trade_count():
     assert got[("a", "uptrend")] is True
     assert got[("b", "uptrend")] is False, "따로 적지 않은 전략은 기본 문턱"
     assert got[("a", "range")] is False, "문턱을 낮춰도 기대값이 음수면 발언권이 없다"
+
+
+def test_a_forced_weight_gives_a_voice_without_any_track_record():
+    """사용자가 직접 켠 전략: 성적이 없거나 나빠도 모든 국면에서 정한 가중치로 투표한다."""
+    tr = _trades([("a", "uptrend", 40, 0.3), ("b", "uptrend", 40, -0.2)])
+    wp = WeightParams(forced_weights=(("b", 1.0), ("c", 0.5), ("unknown", 1.0)))
+
+    w = derive_weights(score_by_regime(tr, wp), DECLARED, wp)
+
+    assert (w["b"] == 1.0).all(), "손실이어도, 선언하지 않은 국면에서도"
+    assert (w["c"] == 0.5).all(), "거래가 한 건도 없어도"
+    assert w.at["uptrend", "a"] == pytest.approx(1.0), "다른 전략의 가중치는 그대로"
+    assert "unknown" not in w.columns
+
+
+def test_forced_weights_apply_even_when_nothing_traded():
+    wp = WeightParams(forced_weights=(("a", 1.0),))
+
+    w = derive_weights(score_by_regime(pd.DataFrame(), wp), DECLARED, wp)
+
+    assert (w["a"] == 1.0).all() and (w["b"] == 0.0).all()
+
+
+def test_without_the_track_record_check_every_declared_regime_gets_a_full_voice():
+    """심사를 끄면 성적이 없거나 나빠도, 선언한 국면에서는 전략 혼자 진입시킬 수 있다."""
+    tr = _trades([("a", "uptrend", 40, 0.3), ("b", "uptrend", 3, -0.2)])
+    wp = WeightParams(skip_track_record=True)
+
+    w = derive_weights(score_by_regime(tr, wp), DECLARED, wp)
+
+    assert w.at["uptrend", "a"] == 1.0 and w.at["uptrend", "b"] == 1.0
+    assert w.at["range", "c"] == 1.0, "거래가 한 건도 없어도"
+    assert w.at["range", "a"] == 0.0, "선언하지 않은 국면에서는 여전히 말하지 않는다"
+    assert (derive_weights(pd.DataFrame(), DECLARED, wp) == w).all().all()

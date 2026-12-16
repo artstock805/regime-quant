@@ -503,3 +503,23 @@ def test_the_status_lists_the_strategies_that_vote(trader):
     assert [s["strategy"] for s in listed] == [s.name for s in trader.strategies()]
     assert all(s["korean"] for s in listed if not s["youtube"]), "내장 전략은 한글 이름이 있다"
     assert all(s["youtube"] == s["strategy"].startswith("yt_") for s in listed)
+
+
+def test_forced_weights_come_from_the_config():
+    """fx.forced_weights 에 적은 전략은 최근 성적과 무관하게 그 가중치로 투표한다."""
+    from src.config import Config
+    from src.fx.engine import FxTrader
+
+    trader = FxTrader(cfg=Config({"fx": {"forced_weights": {"yt_renewal": 1}}}))
+
+    assert trader.weight_params().forced_weights == (("yt_renewal", 1.0),)
+    assert FxTrader(cfg=Config({})).weight_params().forced_weights == ()
+
+
+def test_the_track_record_check_can_be_switched_off_in_the_config():
+    from src.config import Config
+    from src.fx.engine import FxTrader
+
+    assert FxTrader(cfg=Config({"fx": {"skip_track_record": True}})) \
+        .weight_params().skip_track_record is True
+    assert FxTrader(cfg=Config({})).weight_params().skip_track_record is False
