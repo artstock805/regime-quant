@@ -352,6 +352,15 @@ youtube:
     #   DaebuTrend 방향 + 지지·저항 박스). 9년 검증 -0.039R, 최근 2년 -0.032R 로 탈락.
     #   2026-12-16 사용자 요청으로 켰다.
     - renewal_v_ut_box_trend_1h
+    #   secret_* — 트레이딩뷰 지표 '시크릿 전략지표 재구성'(초대 전용 지표의 복제본)의
+    #   신호 세 가지를 각각 전략으로 옮겼다. 검증 결과와 무관하게 데모에서 직접 돌려
+    #   전략별 성적을 비교한다. 2026-12-16 사용자 요청.
+    #     secret_bb_double_touch_1h  Buy/Sell 삼각형 (종가 20·2σ 밴드와 시가 4·4σ 밴드 동시 터치)
+    #     secret_ema_cross_1h        롱/숏 라벨 (EMA10 × EMA20 교차)
+    #     secret_rsi4_reversal_1h    LONG/SHORT 라벨 — RSI(4) **근사 규칙**, 원본과 절반쯤만 맞는다
+    - secret_bb_double_touch_1h
+    - secret_ema_cross_1h
+    - secret_rsi4_reversal_1h
 
 # 실전 투입 합격 기준. out-of-sample 구간에서 전부 통과해야 페이퍼로 넘어간다
 acceptance:

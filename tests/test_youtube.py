@@ -157,6 +157,7 @@ def test_at_least_one_side_is_required():
     {"name": "SMA", "params": {"period": 5000}},
     {"name": "SMA", "params": {"period": "20"}},
     {"name": "BBANDS", "params": {"std": float("inf")}},
+    {"name": "BBANDS", "params": {"source": "volume"}},
 ])
 def test_bad_indicators_are_rejected(indicator):
     with pytest.raises(spec.SpecError):
@@ -1446,3 +1447,34 @@ def test_bad_order_block_periods_are_rejected(period):
 
 def test_the_prompt_lists_the_order_block_variables():
     assert "ORDER_BLOCK" in pipeline.SYSTEM_PROMPT and "ob_sup_top_N" in pipeline.SYSTEM_PROMPT
+
+
+def test_bollinger_bands_can_be_built_on_the_open():
+    """시가 기준 밴드는 열 이름에 기준이 들어가 종가 기준 밴드와 함께 쓸 수 있다."""
+    import numpy as np
+    import pandas as pd
+    from src.youtube import indicators
+    rng = np.random.default_rng(3)
+    close = pd.Series(100 + rng.normal(0, 1, 60).cumsum())
+    df = pd.DataFrame({"open": close.shift(1).fillna(100.0), "high": close + 1,
+                       "low": close - 1, "close": close, "volume": 1.0})
+
+    cols = indicators.columns(df, [
+        {"name": "BBANDS", "params": {"period": 20, "std": 2}},
+        {"name": "BBANDS", "params": {"period": 4, "std": 4, "source": "open"}}])
+
+    window = df["open"].iloc[-4:]
+    assert cols["bb_lower_open_4"].iloc[-1] == pytest.approx(
+        window.mean() - 4 * window.std(ddof=0))
+    assert cols["bb_upper_open_4"].iloc[-1] == pytest.approx(
+        window.mean() + 4 * window.std(ddof=0))
+    assert "bb_lower_20" in cols and "bb_mid_open_4" in cols
+
+
+def test_a_spec_may_name_the_price_a_band_is_built_on():
+    band = {"name": "BBANDS", "params": {"period": 4, "std": 4, "source": "open"}}
+    checked = spec.normalize(raw_spec(
+        indicators_needed=[band],
+        entry_conditions={"long": "low <= bb_lower_open_4", "short": "high >= bb_upper_open_4"}))
+    spec.validate(checked)
+    assert checked["indicators_needed"][0]["params"]["source"] == "open"

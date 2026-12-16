@@ -15,6 +15,7 @@
     HIGHEST(period)          highest_{period}     현재 봉 포함 N봉 고가의 최댓값
     LOWEST(period)           lowest_{period}      현재 봉 포함 N봉 저가의 최솟값
     BBANDS(period, std)      bb_upper_{period}, bb_mid_{period}, bb_lower_{period}
+                             source 가 open/high/low 면 bb_upper_{source}_{period} ...
     STOCH(k, d)              stoch_k_{k}, stoch_d_{k}
     MACD(fast, slow, signal) macd, macd_signal, macd_hist
     UT_BOT(period, mult)     ut_trail_{period}    UT Bot 추적 손절선 (손절폭 = mult × ATR)
@@ -103,9 +104,14 @@ def _bbands(df, p):
     k = _number(p, "std", 2.0)
     if not 0 < k <= 10:
         raise IndicatorError(f"std 는 0 초과 10 이하여야 합니다: {k}")
-    mid = core.sma(df["close"], n)
-    band = k * core.stdev(df["close"], n)
-    return {f"bb_upper_{n}": mid + band, f"bb_mid_{n}": mid, f"bb_lower_{n}": mid - band}
+    source = str(p.get("source", "close")).lower()
+    if source not in ("open", "high", "low", "close"):
+        raise IndicatorError(f"source 는 open/high/low/close 중 하나여야 합니다: {source!r}")
+    # 종가 기준이 아니면 열 이름에 기준을 넣는다 — 기준이 다른 밴드를 함께 쓸 수 있게.
+    tag = n if source == "close" else f"{source}_{n}"
+    mid = core.sma(df[source], n)
+    band = k * core.stdev(df[source], n)
+    return {f"bb_upper_{tag}": mid + band, f"bb_mid_{tag}": mid, f"bb_lower_{tag}": mid - band}
 
 
 def _stoch(df, p):

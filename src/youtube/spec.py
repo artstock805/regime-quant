@@ -90,6 +90,9 @@ def _indicator(raw: object) -> dict:
     if not isinstance(params, dict):
         raise SpecError(f"params 는 객체여야 합니다: {params!r}")
     for key, value in params.items():
+        if key == "source":          # 밴드를 만들 가격 — 숫자가 아닌 유일한 파라미터
+            _choice(value, "params.source", ("open", "high", "low", "close"))
+            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
                 or not math.isfinite(value):
             raise SpecError(f"params.{key} 는 유한한 숫자여야 합니다: {value!r}")

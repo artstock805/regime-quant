@@ -62,7 +62,7 @@ SYSTEM_PROMPT = f"""너는 퀀트 트레이딩 전략 분석가다. <transcript>
 - SMA/EMA/RSI/ATR {{"period": N}} -> sma_N, ema_N, rsi_N, atr_N
 - VOLUME_SMA {{"period": N}} -> volume_sma_N
 - HIGHEST/LOWEST {{"period": N}} -> highest_N, lowest_N (현재 봉 포함 N봉 최고가/최저가)
-- BBANDS {{"period": N, "std": 2}} -> bb_upper_N, bb_mid_N, bb_lower_N
+- BBANDS {{"period": N, "std": 2}} -> bb_upper_N, bb_mid_N, bb_lower_N (종가가 아닌 값으로 만들면 {{"source": "open"}} 을 더하고 bb_upper_open_N 처럼 쓴다)
 - STOCH {{"k": K, "d": D}} -> stoch_k_K, stoch_d_K
 - MACD {{"fast": 12, "slow": 26, "signal": 9}} -> macd, macd_signal, macd_hist
 - UT_BOT {{"period": N, "mult": 2}} -> ut_trail_N (UT Bot 추적 손절선. 매수 신호: close > ut_trail_N and prev_close <= prev_ut_trail_N)
