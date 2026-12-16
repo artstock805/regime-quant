@@ -79,7 +79,9 @@
   .histbar .right{margin-left:auto;display:flex;gap:6px;align-items:center}
   .histwrap{overflow:auto;min-height:0;flex:1}
   .app.hist-min .histwrap{display:none}
-  table.hist{width:100%;border-collapse:collapse;font-size:11.5px;
+  /* 바깥 .hist 의 display:flex 가 이 표에도 걸린다. 표로 되돌리지 않으면 제목 행과
+     내용 행이 따로 폭을 잡아 열이 어긋난다. */
+  table.hist{display:table;width:100%;border-collapse:collapse;font-size:11.5px;
              font-variant-numeric:tabular-nums}
   table.hist th{position:sticky;top:0;background:#131922;color:var(--faint);
                 font-weight:600;text-align:right;padding:5px 9px;
