@@ -311,6 +311,10 @@ youtube:
   #   2026-12-11 사용자 요청으로 켰다.
   force_enabled:
     - larry_connors_rsi2_pullback
+    #   renewal_v_ut_box_trend_1h — 트레이딩뷰 지표 'Renewal_V 재구성' (UT Bot 신호 +
+    #   DaebuTrend 방향 + 지지·저항 박스). 9년 검증 -0.039R, 최근 2년 -0.032R 로 탈락.
+    #   2026-12-16 사용자 요청으로 켰다.
+    - renewal_v_ut_box_trend_1h
 
 # 실전 투입 합격 기준. out-of-sample 구간에서 전부 통과해야 페이퍼로 넘어간다
 acceptance:
