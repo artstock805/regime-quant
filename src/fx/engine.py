@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -48,6 +48,7 @@ from ..youtube import short_interval, short_strategies
 from . import broker
 from . import defense as fx_defense
 from . import keepawake
+from . import swing as fx_swing
 from . import watchlist as fx_watchlist
 from .mt5 import MT5Error, bars, account, cash_flows, positions, symbol_info
 from .symbols import Pair, parse
@@ -216,6 +217,8 @@ class FxTrader:
         self._shock: dict[str, int] = {}
         # 종목별로 마지막 대응 주문을 낸 봉. 한 봉에 한 번만 대응한다.
         self._defended: dict[str, str] = {}
+        # 종목별로 지금 진입하면 걸 변곡점 손절 {"LONG": 가격|None, "SHORT": ...}
+        self._swing: dict[str, dict[str, float | None]] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -240,6 +243,10 @@ class FxTrader:
     def defense(self) -> fx_defense.Rules:
         """역행 대응 규칙 (마팅게일·양방 대응). 매 바퀴 설정에서 다시 읽는다."""
         return fx_defense.rules(self.cfg)
+
+    def swing(self) -> fx_swing.Rules:
+        """변곡점 손절 규칙 (src/fx/swing.py). 매 바퀴 설정에서 다시 읽는다."""
+        return fx_swing.rules(self.cfg)
 
     def watchlist(self) -> list[Pair]:
         """
@@ -663,6 +670,14 @@ class FxTrader:
         if df.empty:
             return None
         self._shock[pair.mt5] = fx_defense.shock(df, self.defense().shock_mult)
+        plan = self.swing()
+        if plan.strategies:
+            ref = float(df["close"].iloc[-1])
+            spread = (float(df["spread"].iloc[-1]) * symbol_info(pair.mt5).point
+                      if "spread" in df.columns else 0.0)
+            self._swing[pair.mt5] = {
+                side: fx_swing.stop(df, side, plan.width, ref, spread)
+                for side in ("LONG", "SHORT")}
         feats = compute_all(df)
 
         # 이 통화쌍의 실제 비용. 봉마다 그때의 스프레드가 저장돼 있다.
@@ -691,6 +706,10 @@ class FxTrader:
     def _act(self, pair: Pair, sig: SymbolSignal, acct, ep: ExecParams,
              allow_entry: bool = True) -> None:
         held = [p for p in self._known.values() if p["symbol"] == pair.mt5]
+        if any(fx_swing.marked(p) for p in held):
+            # 변곡점 손절로 연 포지션이다. 브로커에 걸린 손절과 목표가만이 닫는다 —
+            # 신호로 닫거나 추가하면 정한 익절:손절 비율이 깨진다.
+            return
         rules = self.defense()
         # 역행 대응 중이면 한 종목에 여러 포지션이(양방 대응은 반대 방향으로도)
         # 있다. 묶음의 방향은 첫 진입의 방향이다.
@@ -726,9 +745,14 @@ class FxTrader:
             self._blocked(pair, "손절 거리를 계산할 수 없습니다 (ATR 없음)")
             return
 
+        sign = 1 if side == "LONG" else -1
+        plan = self.swing()
+        swing_stop = self._swing_stop(pair, sig, side, plan)
+
         risk_money = acct.balance * self.guard.limits.risk_per_trade
-        lots, why = broker.lots_for_risk(pair.mt5, side, sig.close,
-                                         sig.stop_price, risk_money)
+        lots, why = broker.lots_for_risk(
+            pair.mt5, side, sig.close,
+            sig.stop_price if swing_stop is None else swing_stop, risk_money)
         if lots <= 0:
             self._blocked(pair, why or "랏이 0 입니다")
             return
@@ -743,26 +767,33 @@ class FxTrader:
             return
 
         tag_value = broker.tag(pair.mt5, sig.bar_time, self.group.code)
-        stop = sig.stop_price
-        if rules.enabled:
+        stop, target, unit = sig.stop_price, sig.target_price, sig.risk_per_unit
+        if swing_stop is not None:
+            # 변곡점 손절 (src/fx/swing.py). 역행 대응의 묶음으로 읽히지 않게 표식을
+            # 따로 쓴다 — 추가 진입도 트레일링도 하지 않는다.
+            stop, unit = swing_stop, abs(sig.close - swing_stop)
+            target = sig.close + sign * plan.reward * unit
+            tag_value += fx_swing.SUFFIX
+        elif rules.enabled:
             # 수량은 손절 거리 1배에 맞춘 그대로 두고, **손절만 멀리 건다** —
             # 추가 진입을 다 한 뒤 한 단계 더 간 자리다. 그 사이는 _defend 가 맡는다.
             # 최종 손절을 꺼 두었으면(final_stop) 손절 없이 들어간다.
-            sign = 1 if side == "LONG" else -1
             stop = (sig.close - sign * (rules.max_adds + 1) * sig.risk_per_unit
                     if rules.final_stop else None)
             # 단계 간격을 태그에 적는다. 손절이 없어도, 재시작해도 읽을 수 있게.
             tag_value += fx_defense.base_suffix(sig.risk_per_unit, si.point)
+            # 트레일링으로 청산하는 설정이면 목표가를 걸지 않는다.
+            if rules.trailing:
+                target = None
         try:
-            fill = broker.open_position(
-                # 트레일링으로 청산하는 설정이면 목표가를 걸지 않는다.
-                pair.mt5, side, lots, stop,
-                None if rules.enabled and rules.trailing else sig.target_price,
-                tag_value=tag_value, allow_live=self.allow_live)
+            fill = broker.open_position(pair.mt5, side, lots, stop, target,
+                                        tag_value=tag_value, allow_live=self.allow_live)
         except MT5Error as exc:
             self.journal.write("reject", symbol=pair.canonical, side=side,
                                lots=lots, message=str(exc))
             return
+        if swing_stop is not None:
+            fill, unit = self._swing_target(fill, swing_stop, sign, plan.reward)
 
         self.guard.record_order()
         self._known[str(fill.ticket)] = {
@@ -776,12 +807,44 @@ class FxTrader:
                "regime": sig.regime,
                # 1R 의 가격(손절 거리 1배). 거래 내역이 R 을 이것으로 계산한다 —
                # 손절 가격으로 계산하면 손절을 멀리 걸거나 안 건 거래의 R 이 틀린다.
-               "risk_per_unit": sig.risk_per_unit,
+               "risk_per_unit": unit,
                # 이 진입을 만든 전략들. 진입하는 순간에 남겨야 한다 — 가중치는
                # 매 바퀴 다시 계산되므로 나중에는 그때의 투표를 되살릴 수 없다.
                "strategies": entry_votes(sig)}
         self.state.opened.append(row)
         self.journal.write("order", **row)
+
+    # ─── 변곡점 손절 ─────────────────────────────────────────────
+
+    def _swing_stop(self, pair: Pair, sig: SymbolSignal, side: str,
+                    plan: fx_swing.Rules) -> float | None:
+        """
+        이 진입에 걸 변곡점 손절. 지정한 전략이 찬성하지 않았거나 쓸 변곡점이
+        없으면 None — 그때는 평소 규칙으로 들어간다.
+        """
+        if not plan.strategies:
+            return None
+        if not any(vote["strategy"] in plan.strategies for vote in entry_votes(sig)):
+            return None
+        return (self._swing.get(pair.mt5) or {}).get(side)
+
+    def _swing_target(self, fill, stop: float, sign: int, reward: float):
+        """
+        목표가를 **체결가 기준으로** 다시 건다. 주문에는 봉 마감 가격으로 계산한
+        목표가가 실려 나갔는데, 롱은 매도호가에 체결되므로 그대로 두면 익절 거리가
+        스프레드만큼 짧다. 돌려주는 것은 (고친 체결, 1R 의 가격).
+        """
+        unit = abs(fill.price - stop)
+        target = fill.price + sign * reward * unit
+        if fill.take_profit is not None and abs(target - fill.take_profit) < 1e-9:
+            return fill, unit
+        try:
+            broker.move_stop(int(fill.ticket), stop, target)
+        except MT5Error as exc:
+            # 못 옮겨도 손절과 봉 마감 기준 목표가는 걸려 있다.
+            self.journal.write("error", where="swing", ticket=fill.ticket, message=str(exc))
+            return fill, unit
+        return replace(fill, take_profit=target), unit
 
     # ─── 역행 대응 ───────────────────────────────────────────────
 
@@ -933,6 +996,8 @@ class FxTrader:
             "verdict": VERDICT,
             # 역행 대응(마팅게일·양방 대응) 설정. 화면이 켜져 있는지 보여 준다.
             "defense": self.defense().as_dict(),
+            # 변곡점 손절을 쓰는 전략과 규칙.
+            "swing_exit": self.swing().as_dict(),
             "account": acct_d,
             "guard": self.guard.status(balance),
             "last_run": self.state.last_run,
