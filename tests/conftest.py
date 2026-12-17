@@ -143,3 +143,16 @@ def _make_derivatives(idx, close, rng, interval: str) -> pd.DataFrame:
 @pytest.fixture
 def candles_5m() -> pd.DataFrame:
     return make_candles(288, "5min")  # 하루치
+
+
+# ─── 테스트는 실제 제외 목록을 읽지도 쓰지도 않는다 ──────────────
+#
+# 성적 부진으로 뺀 전략은 runs/fx_pruned.json 에 남는다 (src/fx/pruning.py).
+# 테스트의 엔진이 그 파일을 읽으면, 실제로 전략이 빠진 날부터 그 전략을 쓰는
+# 테스트가 이유 없이 깨진다.
+
+@pytest.fixture(autouse=True)
+def _no_real_prune_list(tmp_path, monkeypatch):
+    from src.fx import pruning
+
+    monkeypatch.setattr(pruning, "DEFAULT_FILE", str(tmp_path / "fx_pruned.json"))

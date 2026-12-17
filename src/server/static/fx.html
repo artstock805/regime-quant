@@ -951,6 +951,11 @@ function strategyList(st) {
       <span>${esc(s.korean || s.strategy)}${s.youtube ? ' <span class="src">유튜브</span>' : ""}</span>
       <span style="margin-left:auto;color:${n ? "var(--up)" : "var(--faint)"}">${
         signals.length ? (n ? `발언권 ${n}종목` : "발언권 없음") : "계산 전"}</span></div>`; }).join("")}
+    ${(st.pruned || []).length ? `<div class="k" style="color:var(--faint);margin-top:6px"
+      title="찬성한 진입이 기준 건수 이상 청산됐고 실현손익 합이 마이너스인 전략은 엔진이 투표에서 뺍니다">성적 부진으로 제외 ${st.pruned.length}개</div>
+    ${st.pruned.map(p => `<div style="display:flex;gap:6px;color:var(--faint)">
+      <span>${esc(p.korean || p.strategy)}</span>
+      <span style="margin-left:auto">${p.trades}건 · ${Number(p.net) >= 0 ? "+" : ""}${Number(p.net).toFixed(2)}</span></div>`).join("")}` : ""}
   </div>`;
 }
 

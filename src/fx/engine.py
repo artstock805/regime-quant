@@ -32,7 +32,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 
@@ -48,6 +48,7 @@ from ..youtube import short_interval, short_strategies
 from . import broker
 from . import defense as fx_defense
 from . import keepawake
+from . import pruning as fx_pruning
 from . import swing as fx_swing
 from . import watchlist as fx_watchlist
 from .mt5 import MT5Error, bars, account, cash_flows, positions, symbol_info
@@ -187,6 +188,9 @@ class FxTrader:
     group: Group = MAIN
     # 루프가 절전 방지를 쥐고 있는가 (루프 스레드가 세우고 내린다)
     _awake: bool = False
+    # 청산된 실거래 내역을 주는 함수 (전략·군이 붙은 것). 성적 부진 전략을 거르는 데
+    # 쓴다 (src/fx/pruning.py). None 이면 거르지 않는다 — trader() 가 끼워 준다.
+    live_record: Callable[[], list[dict]] | None = None
     # 입금액(입금 − 출금)과 읽은 시각. 계좌의 것이라 군이 함께 쓴다.
     _seed_cache: tuple[float, float] | None = None
 
@@ -316,7 +320,9 @@ class FxTrader:
         빼는 것만 이름으로 명시된다.
         """
         names = set(self.cfg.get("fx.strategies") or [])
-        banned = set(self.cfg.get("fx.exclude_strategies") or [])
+        # 금지목록에는 실거래 성적이 나빠 자동으로 뺀 전략도 든다 (src/fx/pruning.py).
+        banned = (set(self.cfg.get("fx.exclude_strategies") or [])
+                  | fx_pruning.banned(fx_pruning.load(fx_pruning.path(self.cfg))))
         if self.group is SHORT:
             # 단기 군에는 기존 전략을 넣지 않는다. 그것들은 1시간봉으로 만들고
             # 검증한 것이라, 5분봉 위에서 돌리면 같은 이름의 다른 전략이 된다.
@@ -613,6 +619,7 @@ class FxTrader:
         # 포지션까지 세면 그쪽 신호로 내 포지션을 닫거나, 내 한도를 남의 것으로 채운다.
         self._known = {k: v for k, v in rec["open"].items()
                        if broker.group_of(v) == self.group.name}
+        self._prune()
 
         ep = ExecParams(
             risk_per_trade=float(self.cfg.require("risk.risk_per_trade")),
@@ -814,6 +821,38 @@ class FxTrader:
         self.state.opened.append(row)
         self.journal.write("order", **row)
 
+    # ─── 성적 부진 전략 제외 ─────────────────────────────────────
+
+    def _prune(self) -> None:
+        """
+        실거래 성적이 기준에 걸린 전략을 투표에서 뺀다 (src/fx/pruning.py).
+
+        **성적을 못 읽어도 매매는 돈다.** 내역은 MT5 와 장부에서 오는데, 그쪽이
+        잠깐 안 되는 것이 이번 바퀴의 진입·청산을 막을 이유는 아니다.
+        """
+        rule = fx_pruning.rules(self.cfg)
+        if not rule.enabled or self.live_record is None:
+            return
+        try:
+            file = fx_pruning.path(self.cfg)
+            mine = [t for t in self.live_record()
+                    if t.get("ours") and t.get("group") == self.group.name]
+            # 다리가 아직 열려 있는 묶음은 끝난 진입이 아니다
+            still_open = {fx_pruning.entry_key(p) for p in self._known.values()}
+            fresh = fx_pruning.losers(fx_pruning.records(mine, still_open), rule,
+                                      skip=fx_pruning.load(file))
+            if not fresh:
+                return
+            fx_pruning.add(file, fresh, datetime.now(timezone.utc).isoformat())
+        except Exception as exc:        # 내역이 이상해도 이번 바퀴의 매매는 돈다
+            self.journal.write("error", where="prune", message=str(exc))
+            return
+        for row in fresh:
+            self.journal.write("prune", strategy=row["strategy"], korean=row["korean"],
+                               trades=row["trades"], net=row["net"],
+                               note=f"청산 {row['trades']}건 · 실현손익 {row['net']:+.2f} — "
+                                    "투표에서 제외")
+
     # ─── 변곡점 손절 ─────────────────────────────────────────────
 
     def _swing_stop(self, pair: Pair, sig: SymbolSignal, side: str,
@@ -998,6 +1037,10 @@ class FxTrader:
             "defense": self.defense().as_dict(),
             # 변곡점 손절을 쓰는 전략과 규칙.
             "swing_exit": self.swing().as_dict(),
+            # 실거래 성적이 나빠 투표에서 뺀 전략과 뺄 때의 성적.
+            "pruned": sorted((row for row in fx_pruning.load(
+                                  fx_pruning.path(self.cfg)).values() if not row.get("keep")),
+                             key=lambda row: str(row.get("at", ""))),
             "account": acct_d,
             "guard": self.guard.status(balance),
             "last_run": self.state.last_run,
@@ -1031,6 +1074,16 @@ _traders: dict[str, FxTrader] = {}
 _trader_lock = threading.Lock()
 
 
+# 성적 부진 전략을 거를 때 실거래 내역을 며칠 치 보는가
+RECORD_DAYS = 365
+
+
+def _live_record() -> list[dict]:
+    """청산된 실거래 내역 — 거래 종합 화면이 보는 것과 같은 것."""
+    from ..server.fx_api import _enriched
+    return _enriched(RECORD_DAYS)[0]
+
+
 def trader(group: str = "main") -> FxTrader:
     """
     **군마다 엔진 하나.** 같은 군에 둘이 돌면 같은 신호로 두 번 주문한다.
@@ -1043,10 +1096,12 @@ def trader(group: str = "main") -> FxTrader:
     with _trader_lock:
         if "main" not in _traders:
             _traders["main"] = FxTrader()
+            _traders["main"].live_record = _live_record
         if group not in _traders:
             main = _traders["main"]
             _traders[group] = FxTrader(cfg=main.cfg, journal=main.journal,
                                        guard=main.guard, group=GROUPS[group])
+            _traders[group].live_record = _live_record
         return _traders[group]
 
 
