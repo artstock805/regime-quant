@@ -106,6 +106,39 @@ def test_an_engine_position_counts_as_ours_even_without_recorded_strategies(clie
     assert body["totals"]["open"] == 1 and body["totals"]["unrealised"] == 4.0
 
 
+def test_picking_a_strategy_narrows_everything_but_the_strategy_list(client):
+    d = client.get("/api/fx/overview?strategy=a").json()
+
+    assert d["strategy"] == "a"
+    assert d["totals"] == {"realised": 6.0, "unrealised": 2.5, "net": 8.5,
+                           "open": 1, "closed": 2}
+    assert d["summary"]["all"]["trades"] == 2 and d["summary"]["all"]["wins"] == 1
+    assert len(d["closed"]) == 2 and len(d["open"]) == 1
+    assert [row["key"] for row in d["by_symbol"]] == ["EUR/USD"]
+    # 전략 목록은 그대로 남는다 — 다른 전략으로 옮겨 갈 수 있어야 한다
+    assert {row["key"] for row in d["by_strategy"]} == {"a", trades_api.UNKNOWN}
+
+
+def test_the_unknown_row_can_be_picked_too(client):
+    d = client.get(f"/api/fx/overview?strategy={trades_api.UNKNOWN}").json()
+
+    assert d["totals"]["closed"] == 1 and d["totals"]["realised"] == 7.0
+    assert d["totals"]["open"] == 0
+
+
+def test_a_strategy_with_no_trades_shows_nothing_rather_than_everything(client):
+    d = client.get("/api/fx/overview?strategy=nobody").json()
+
+    assert d["totals"]["closed"] == 0 and d["totals"]["open"] == 0
+    assert d["closed"] == [] and d["open"] == []
+
+
+def test_without_a_pick_the_overview_is_unchanged(client):
+    d = client.get("/api/fx/overview").json()
+
+    assert d["strategy"] is None and d["totals"]["closed"] == 3
+
+
 def test_the_overview_says_so_when_the_broker_is_unreachable(client, monkeypatch):
     monkeypatch.setattr(fx_api, "fx_status",
                         lambda: {"connected": False, "message": "MT5 꺼짐"})

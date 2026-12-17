@@ -93,9 +93,14 @@ def trades_page() -> FileResponse:
 
 
 @router.get("/api/fx/overview")
-def overview(days: int = 90, only_ours: bool = False) -> dict[str, Any]:
+def overview(days: int = 90, only_ours: bool = False,
+             strategy: str | None = None) -> dict[str, Any]:
     """
     열린 거래와 닫힌 거래를 한 번에. only_ours 면 엔진이 낸 것만 본다.
+
+    strategy 를 주면 **그 전략이 가장 세게 민 거래만** 남긴다 — 손익·승률·종목별
+    성적·거래 목록이 전부 그 전략의 것이 된다. 전략별 성적만은 그대로 둔다.
+    화면이 그 목록에서 전략을 고르므로, 좁혀 버리면 다른 전략으로 옮겨 갈 수 없다.
     """
     status = fx_api.fx_status()
     if not status.get("connected"):
@@ -105,19 +110,24 @@ def overview(days: int = 90, only_ours: bool = False) -> dict[str, Any]:
     if only_ours:
         closed = [t for t in closed if t["ours"]]
         open_ = [p for p in open_ if broker.ours(p)]
+    strategy_rows = by_strategy(closed, open_)
+    if strategy:
+        closed = [t for t in closed if _lead_strategy(t)[0] == strategy]
+        open_ = [p for p in open_ if _lead_strategy(p)[0] == strategy]
 
     realised = round(sum(t["profit"] for t in closed), 2)
     unrealised = round(sum(floating(p) for p in open_), 2)
     return {
         "days": days,
         "only_ours": only_ours,
+        "strategy": strategy or None,
         "account": status["account"],
         "totals": {"realised": realised, "unrealised": unrealised,
                    "net": round(realised + unrealised, 2),
                    "open": len(open_), "closed": len(closed)},
         "summary": {"all": fx_api._block(closed),
                     "ours": fx_api._block([t for t in closed if t["ours"]])},
-        "by_strategy": by_strategy(closed, open_),
+        "by_strategy": strategy_rows,
         "by_symbol": by_symbol(closed, open_),
         "open": open_,
         "closed": closed[:CLOSED_LIMIT],

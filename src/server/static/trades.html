@@ -64,6 +64,14 @@
   th.l,td.l{text-align:left}
   tr:last-child td{border-bottom:0}
   tr.unknown td{color:var(--dim)}
+  #bystrategy tbody tr{cursor:pointer}
+  #bystrategy tbody tr:hover td{background:#1a222d}
+  #bystrategy tbody tr.picked td{background:#1c2a3a;box-shadow:inset 0 1px 0 #3a5c82,inset 0 -1px 0 #3a5c82}
+  .chip{display:inline-flex;align-items:center;gap:7px;padding:3px 6px 3px 11px;
+        border-radius:999px;border:1px solid #3a5c82;background:#1c2a3a;color:var(--fg)}
+  .chip button{border:0;background:none;color:var(--dim);cursor:pointer;padding:0 5px;
+               font-size:14px;line-height:1}
+  .chip button:hover{color:var(--fg)}
   tfoot td{background:#131922;font-weight:700;border-top:1px solid var(--line)}
   .pos{color:var(--up)} .neg{color:var(--down)}
   .muted{color:var(--faint)}
@@ -99,6 +107,7 @@
     </label>
     <label><input type="checkbox" id="ours"> 엔진 거래만</label>
     <button id="reload">새로고침</button>
+    <span id="pick"></span>
     <span class="right" id="stamp"></span>
   </div>
 
@@ -106,7 +115,7 @@
   <div class="cards" id="cards"></div>
 
   <div class="card">
-    <h3>전략별 성적 <small>거래는 진입을 가장 세게 민 전략 하나에 붙입니다 · 합계 = 실현 + 평가</small></h3>
+    <h3>전략별 성적 <small>거래는 진입을 가장 세게 민 전략 하나에 붙입니다 · 합계 = 실현 + 평가 · 전략을 누르면 그 전략만 봅니다</small></h3>
     <div class="scroll" id="bystrategy"></div>
   </div>
 
@@ -187,9 +196,10 @@ function cards(d) {
            {minimumFractionDigits: 2, maximumFractionDigits: 2})} ${cur}`);
 }
 
-function scoreTable(rows, firstHead) {
+function scoreTable(rows, firstHead, pickedKey = null) {
   if (!rows.length) return '<div class="empty">이 기간에 거래가 없습니다.</div>';
-  const body = rows.map(r => `<tr class="${r.key === "unknown" ? "unknown" : ""}">
+  const body = rows.map(r => `<tr data-key="${esc(r.key)}" class="${
+      r.key === "unknown" ? "unknown" : ""}${r.key === pickedKey ? " picked" : ""}">
       <td class="l"><b>${esc(r.label)}</b></td>
       <td>${r.open || '<span class="muted">0</span>'}</td>
       <td>${r.open ? signed(r.unrealised) : '<span class="muted">—</span>'}</td>
@@ -251,6 +261,8 @@ function closedTable(rows) {
 }
 
 let latest = 0;
+// 고른 전략 (전략별 성적의 key). null 이면 전부 본다. 30초 갱신에도 유지된다.
+let picked = null;
 
 async function load() {
   // 기간을 바꾼 직후 30초 갱신이 겹치면 늦게 온 옛 응답이 화면을 덮는다.
@@ -258,7 +270,8 @@ async function load() {
   let d;
   try {
     const r = await fetch(`/api/fx/overview?days=${$("#days").value}` +
-                          `&only_ours=${$("#ours").checked}`);
+                          `&only_ours=${$("#ours").checked}` +
+                          (picked ? `&strategy=${encodeURIComponent(picked)}` : ""));
     d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.status);
   } catch (e) {
@@ -275,7 +288,10 @@ async function load() {
   badge.classList.toggle("live", !d.account.is_demo);
 
   cards(d);
-  $("#bystrategy").innerHTML = scoreTable(d.by_strategy, "전략");
+  $("#bystrategy").innerHTML = scoreTable(d.by_strategy, "전략", picked);
+  const row = d.by_strategy.find(r => r.key === picked);
+  $("#pick").innerHTML = picked ? `<span class="chip">전략 <b>${
+    esc(row ? row.label : picked)}</b> 만 보는 중<button id="unpick" title="전체 보기">✕</button></span>` : "";
   $("#bysymbol").innerHTML = scoreTable(d.by_symbol, "종목");
   $("#open").innerHTML = openTable(d.open);
   $("#closed").innerHTML = closedTable(d.closed);
@@ -286,6 +302,18 @@ async function load() {
     `${new Date().toLocaleTimeString("ko-KR")} 기준 · 시각은 이 PC 의 현지 시간 · 30초마다 갱신`;
 }
 
+// 전략 행을 누르면 그 전략만 본다. 같은 행을 다시 누르거나 ✕ 를 누르면 전체로 돌아간다.
+$("#bystrategy").onclick = e => {
+  const tr = e.target.closest("tr[data-key]");
+  if (!tr) return;
+  picked = picked === tr.dataset.key ? null : tr.dataset.key;
+  load();
+};
+$("#pick").onclick = e => {
+  if (e.target.id !== "unpick") return;
+  picked = null;
+  load();
+};
 $("#days").onchange = load;
 $("#ours").onchange = load;
 $("#reload").onclick = load;
