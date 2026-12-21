@@ -156,6 +156,38 @@ def main(argv: list[str] | None = None) -> int:
     return serve(open_browser=not no_browser)
 
 
+FREEZE_SECONDS = 120
+FREEZE_BEAT = 10
+
+
+def watch_for_freeze(file: Path, timeout: float = FREEZE_SECONDS,
+                     beat: float = FREEZE_BEAT, sleep=None) -> None:
+    """
+    프로세스가 통째로 얼면 그때 모든 스레드가 어디에 있었는지 file 에 남긴다.
+
+    실제로 있었던 일이다: 앱이 CPU 도 쓰지 않고 첫 화면도 내주지 않은 채 멈췄는데,
+    내리고 나니 어느 호출에서 멈췄는지 알 길이 없었다. faulthandler 의 타이머는
+    파이썬 밖에서 돌아서, 파이썬이 한 줄도 못 도는 동안에도 기록을 남긴다.
+    작은 스레드가 beat 초마다 타이머를 뒤로 민다 — 그 스레드마저 timeout 초 동안
+    못 돌았다면 프로세스가 언 것이다. 바퀴가 오래 걸리는 것으로는 울리지 않는다.
+    (PC 가 절전에서 깨어난 직후에 한 번 남을 수 있다. 그때는 무시한다.)
+    """
+    import faulthandler
+    import threading
+    import time
+
+    sleep = sleep or time.sleep
+    file.parent.mkdir(parents=True, exist_ok=True)
+    out = file.open("a", encoding="utf-8")
+
+    def keep_pushing() -> None:
+        while True:
+            faulthandler.dump_traceback_later(timeout, file=out)
+            sleep(beat)
+
+    threading.Thread(target=keep_pushing, name="freeze-watch", daemon=True).start()
+
+
 def serve(host: str = "127.0.0.1", port: int = 8787,
           open_browser: bool = True) -> int:
     """웹 화면을 켜고 브라우저를 연다."""
@@ -191,6 +223,7 @@ def serve(host: str = "127.0.0.1", port: int = 8787,
     from src.server.app import app
     # 설정(fx.autostart_engines)이 켜져 있을 때만 엔진을 켠다. 포트를 옮겨서 떴다면
     # 앱이 이미 하나 돌고 있다는 뜻이다 — 엔진이 둘이면 같은 신호로 두 번 주문한다.
+    watch_for_freeze(ROOT / "runs" / "freeze_traceback.log")
     if port == wanted:
         from src.fx import autostart
         autostart.begin()
