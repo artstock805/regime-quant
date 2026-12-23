@@ -72,7 +72,8 @@
   .chip button{border:0;background:none;color:var(--dim);cursor:pointer;padding:0 5px;
                font-size:14px;line-height:1}
   .chip button:hover{color:var(--fg)}
-  tfoot td{background:#131922;font-weight:700;border-top:1px solid var(--line)}
+  tfoot td{background:#131922;font-weight:700;border-top:1px solid var(--line);
+           position:sticky;bottom:0}
   .pos{color:var(--up)} .neg{color:var(--down)}
   .muted{color:var(--faint)}
   .tag{font-size:10.5px;padding:1px 6px;border-radius:4px;border:1px solid var(--line);
@@ -209,10 +210,24 @@ function scoreTable(rows, firstHead, pickedKey = null) {
       <td>${signed(r.closed.avg_r)}</td>
       <td>${signed(r.total)}</td>
     </tr>`).join("");
+  // 맨 아래 합계. 평균 R 은 R 을 아는 거래 수로 가중한다.
+  const sum = f => rows.reduce((a, r) => a + Number(f(r) || 0), 0);
+  const open = sum(r => r.open), done = sum(r => r.closed.trades);
+  const known = sum(r => r.closed.r_known);
+  const foot = `<tr>
+      <td class="l">합계</td>
+      <td>${open}</td>
+      <td>${open ? signed(sum(r => r.unrealised)) : '<span class="muted">—</span>'}</td>
+      <td>${done}</td>
+      <td>${pct(done ? sum(r => r.closed.wins) / done : null)}</td>
+      <td>${done ? signed(sum(r => r.closed.net)) : '<span class="muted">—</span>'}</td>
+      <td>${signed(known ? sum(r => (r.closed.avg_r || 0) * r.closed.r_known) / known : null)}</td>
+      <td>${signed(sum(r => r.total))}</td>
+    </tr>`;
   return `<table><thead><tr>
       <th class="l">${firstHead}</th><th>진행 중</th><th>평가손익</th><th>완료</th>
       <th>승률</th><th>실현손익</th><th>평균 R</th><th>합계</th>
-    </tr></thead><tbody>${body}</tbody></table>`;
+    </tr></thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table>`;
 }
 
 function openTable(rows) {
@@ -257,7 +272,11 @@ function closedTable(rows) {
       <th class="l">청산 시각</th><th class="l">종목</th><th class="l">방향</th>
       <th>수량</th><th>진입가</th><th>청산가</th><th>손익</th><th>R</th>
       <th>보유</th><th class="l">국면</th><th class="l">전략</th><th class="l">출처</th>
-    </tr></thead><tbody>${body}</tbody></table>`;
+    </tr></thead><tbody>${body}</tbody><tfoot><tr>
+      <td class="l" colspan="6">표시된 ${rows.length}건 합계</td>
+      <td>${signed(rows.reduce((a, t) => a + Number(t.profit || 0), 0))}</td>
+      <td colspan="5"></td>
+    </tr></tfoot></table>`;
 }
 
 let latest = 0;
